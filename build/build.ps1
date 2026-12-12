@@ -81,7 +81,7 @@ Copy-Item (Join-Path $repo 'docs\USER_GUIDE.md') $stage -ErrorAction SilentlyCon
 $zip = Join-Path $dist "$name.zip"; Remove-Item $zip -ErrorAction SilentlyContinue; Compress-Archive -Path "$stage\*" -DestinationPath $zip
 $sums = foreach ($f in $exe, $zip) { '{0}  {1}' -f (Get-FileHash $f -Algorithm SHA256).Hash.ToLower(), (Split-Path $f -Leaf) }
 Set-Content (Join-Path $dist "$name.sha256.txt") $sums -Encoding ASCII
-$last = Git describe --tags --abbrev=0 2>$null
+$last = Git tag -l 'v*' --sort=-creatordate | Select-Object -First 1
 $log = if ($last) { Git log --no-merges --format='- %s' "$last..HEAD" } else { Git log --no-merges --format='- %s' }
 $notes = @("# Backup Prospector $version", '', "Built $(Get-Date -Format 'yyyy-MM-dd HH:mm') from commit $(Git rev-parse --short HEAD).", '', '## Changes', '') + @($log) + @('', '## SHA-256', '', '```') + @($sums) + @('```')
 Set-Content (Join-Path $dist "$name-notes.md") $notes -Encoding UTF8

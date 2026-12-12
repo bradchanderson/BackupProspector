@@ -1,0 +1,1006 @@
+﻿# Backup Prospector - a live, animated dashboard for your drives, backups and file jobs, plus tools to find duplicates,
+# space hogs and empty folders, compare a backup with its source, and check drive health.
+# https://github.com/ (see README.md)   License: MIT
+#
+# Every display is a widget: drag it by its title bar, resize it from the bottom-right corner; both snap to the grid,
+# and neighbours move out of the way. Runs as BackupProspector.exe (built by build\build.ps1) or straight from this
+# script (run-dev.cmd). Per-user data lives in %LOCALAPPDATA%\BackupProspector (or $env:BP_HOME).
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing, Microsoft.VisualBasic
+[Windows.Forms.Application]::EnableVisualStyles()
+$script:AppName = 'Backup Prospector'
+$script:Version = '0.0.0-dev'   # build\build.ps1 stamps the release version here
+$script:AppHome = if ($env:BP_HOME) { $env:BP_HOME } else { Join-Path $env:LOCALAPPDATA 'BackupProspector' }
+foreach ($d in $script:AppHome, (Join-Path $script:AppHome 'jobs'), (Join-Path $script:AppHome 'reports')) { if (-not (Test-Path $d)) { New-Item -ItemType Directory -Force $d | Out-Null } }
+$script:Root = $script:AppHome
+$script:LayoutFile = Join-Path $script:AppHome 'layout.json'
+$script:OpsLog = Join-Path $script:AppHome 'operations.tsv'   # every change the app's tools make: action, from, to
+# settings.json: jobFolders = folders watched for <job>-progress.txt files; logFiles = tab-separated logs shown live;
+# alerts = how old a backup may get before a warning
+$script:SettingsFile = Join-Path $script:AppHome 'settings.json'
+$script:Settings = [ordered]@{ jobFolders = @((Join-Path $script:AppHome 'jobs')); logFiles = @($script:OpsLog); alertFileHistoryHours = 48; alertBackblazeHours = 48 }
+if (Test-Path $script:SettingsFile) { try { $j = Get-Content $script:SettingsFile -Raw | ConvertFrom-Json; foreach ($p in $j.PSObject.Properties) { $script:Settings[$p.Name] = $p.Value } } catch {} }
+else { try { $script:Settings | ConvertTo-Json | Set-Content $script:SettingsFile -Encoding UTF8 } catch {} }
+$script:Logs = @($script:Settings.logFiles | Where-Object { $_ })
+# ---------- drives on this PC: every fixed volume with a letter, plus its physical disk ----------
+$script:DriveInfo = [ordered]@{}
+try {
+  $parts = @{}; foreach ($pt in Get-Partition -ErrorAction SilentlyContinue | Where-Object DriveLetter) { $parts[[string]$pt.DriveLetter] = $pt.DiskNumber }
+  $disks = @{}; foreach ($pd in Get-PhysicalDisk -ErrorAction SilentlyContinue) { $disks[[int]$pd.DeviceId] = $pd }
+  foreach ($v in Get-Volume -ErrorAction SilentlyContinue | Where-Object { $_.DriveLetter -and $_.DriveType -eq 'Fixed' } | Sort-Object DriveLetter) {
+    $l = [string]$v.DriveLetter; $pd = if ($parts.ContainsKey($l)) { $disks[[int]$parts[$l]] }
+    $media = if ($pd) { [string]$pd.MediaType } else { 'Unspecified' }; $bus = if ($pd) { [string]$pd.BusType } else { '' }
+    $script:DriveInfo[$l] = [ordered]@{ letter = $l; label = $v.FileSystemLabel; fs = $v.FileSystem; size = [double]$v.Size; free = [double]$v.SizeRemaining
+      model = $(if ($pd) { $pd.FriendlyName } else { '' }); media = $media; bus = $bus; health = $(if ($pd) { [string]$pd.HealthStatus } else { [string]$v.HealthStatus })
+      disk = $(if ($pd) { [int]$pd.DeviceId } else { -1 }); isHdd = ($media -eq 'HDD'); kind = $(if ($media -eq 'HDD') { 'HDD' } elseif ($bus -eq 'NVMe') { 'NVMe SSD' } elseif ($media -eq 'SSD') { "$bus SSD".Trim() } else { "$bus disk".Trim() }) } }
+} catch {}
+if (-not $script:DriveInfo.Count) { foreach ($d in [IO.DriveInfo]::GetDrives() | Where-Object { $_.DriveType -eq 'Fixed' -and $_.IsReady }) { $l = $d.Name.Substring(0, 1)
+    $script:DriveInfo[$l] = [ordered]@{ letter = $l; label = $d.VolumeLabel; fs = $d.DriveFormat; size = [double]$d.TotalSize; free = [double]$d.TotalFreeSpace; model = ''; media = ''; bus = ''; health = ''; disk = -1; isHdd = $false; kind = 'disk' } } }
+$script:Letters = @($script:DriveInfo.Keys)
+# reliability counters (temperature, wear, power-on hours) need admin on most PCs; read them in the background later
+$script:Reliability = @{}
+
+function Write-Op([string]$action, [string]$from, [string]$to) { try { Add-Content -LiteralPath $script:OpsLog -Value ("{0}`t{1}`t{2}" -f $action, $from, $to) -Encoding UTF8 } catch {} }
+$script:Pos = @{}; $script:Partial = @{}; $script:Seen = @{}; $script:Counts = @{}
+$script:Grid = 20; $script:Drag = $null; $script:Widgets = [ordered]@{}; $script:Tip = New-Object Windows.Forms.ToolTip
+$script:DStat = @{}; $script:DFree = @{}; $script:Flows = @{}; $script:DelPulse = @{}; $script:Bz = $null; $script:NetUp = 0
+function Add-Flow($from, $to, $label, $color) { $k = "$from>$to"; $f = $script:Flows[$k]
+  if ($f) { $f.t = Get-Date; $f.n++; $f.label = "$label  $($f.n) files" } else { $script:Flows[$k] = @{ from = $from; to = $to; label = "$label  1 file"; color = $color; t = Get-Date; n = 1; speed = 0.5 } } }
+$font = New-Object Drawing.Font('Segoe UI', 9.5)
+$bold = New-Object Drawing.Font('Segoe UI Semibold', 12)
+$hdrFont = New-Object Drawing.Font('Segoe UI Semibold', 9.5)
+$mono = New-Object Drawing.Font('Consolas', 9)
+$bg = [Drawing.Color]::FromArgb(24, 25, 28); $panel = [Drawing.Color]::FromArgb(43, 44, 48); $hdrBg = [Drawing.Color]::FromArgb(58, 60, 66)
+$fg = [Drawing.Color]::FromArgb(230, 230, 230); $dim = [Drawing.Color]::FromArgb(150, 150, 155); $accent = [Drawing.Color]::FromArgb(90, 170, 255)
+
+function Style($c) { $c.BackColor = $panel; $c.ForeColor = $fg; $c.Font = $font; $c }
+function New-Label($text, $f) { $l = New-Object Windows.Forms.Label; $l.UseMnemonic = $false; $l.Text = $text; $l.AutoSize = $true; $l.ForeColor = $fg; if ($f) { $l.Font = $f } else { $l.Font = $font }; $l }
+function New-Button($t) { $b = New-Object Windows.Forms.Button; $b.Text = $t; $b.AutoSize = $true; $b.FlatStyle = 'Flat'; $b.BackColor = $panel; $b.ForeColor = $fg; $b.Padding = '6,2,6,2'; $b }
+function Fmt-Bytes([double]$b) { if ($b -ge 1TB) { '{0:N2} TB' -f ($b / 1TB) } elseif ($b -ge 1GB) { '{0:N1} GB' -f ($b / 1GB) } elseif ($b -ge 1MB) { '{0:N1} MB' -f ($b / 1MB) } else { '{0:N0} KB' -f ($b / 1KB) } }
+function Set-DoubleBuffered($c) { [Windows.Forms.Control].GetProperty('DoubleBuffered', [Reflection.BindingFlags]'NonPublic,Instance').SetValue($c, $true, $null) }
+
+$form = New-Object Windows.Forms.Form
+$form.Text = $script:AppName; if ($env:BP_EXE -and (Test-Path $env:BP_EXE)) { try { $form.Icon = [Drawing.Icon]::ExtractAssociatedIcon($env:BP_EXE) } catch {} }; $form.Size = New-Object Drawing.Size(1580, 960); $form.MinimumSize = New-Object Drawing.Size(640, 420)
+$form.StartPosition = 'CenterScreen'; $form.BackColor = $bg; $form.ForeColor = $fg; $form.Font = $font; $form.FormBorderStyle = 'Sizable'
+
+# ---------- canvas with grid ----------
+$canvas = New-Object Windows.Forms.Panel; $canvas.Dock = 'Fill'; $canvas.BackColor = $bg; $canvas.AutoScroll = $true; Set-DoubleBuffered $canvas
+$script:ShowGrid = $true
+$canvas.Add_Paint({ param($s, $e)
+  if (-not $script:ShowGrid) { return }
+  $g = $script:Grid; $b = New-Object Drawing.SolidBrush([Drawing.Color]::FromArgb(55, 57, 62)); $off = $canvas.AutoScrollPosition
+  for ($x = $off.X % $g; $x -lt $canvas.ClientSize.Width; $x += $g) { for ($y = $off.Y % $g; $y -lt $canvas.ClientSize.Height; $y += $g) { $e.Graphics.FillRectangle($b, $x, $y, 2, 2) } }
+  $b.Dispose() })
+$canvas.Add_Scroll({ $canvas.Invalidate() })
+
+# ---------- toolbar ----------
+$bar0 = New-Object Windows.Forms.FlowLayoutPanel; $bar0.Dock = 'Top'; $bar0.AutoSize = $true; $bar0.BackColor = $panel; $bar0.Padding = '6,4,6,4'
+$gridBox = New-Object Windows.Forms.ComboBox; $gridBox.DropDownStyle = 'DropDownList'; $gridBox.Width = 70; [void]$gridBox.Items.AddRange(@('10', '20', '40')); $gridBox.SelectedItem = '20'
+$gridBox.Add_SelectedIndexChanged({ $script:Grid = [int]$gridBox.SelectedItem; $canvas.Invalidate() })
+$showGrid = New-Object Windows.Forms.CheckBox; $showGrid.Text = 'Show grid'; $showGrid.Checked = $true; $showGrid.AutoSize = $true; $showGrid.ForeColor = $fg
+$showGrid.Add_CheckedChanged({ $script:ShowGrid = $showGrid.Checked; $canvas.Invalidate() })
+$lock = New-Object Windows.Forms.CheckBox; $lock.Text = 'Lock layout'; $lock.AutoSize = $true; $lock.ForeColor = $fg
+$reset = New-Button 'Reset layout'
+$status = New-Label 'Ready' $null; $status.ForeColor = $dim; $status.Margin = '20,6,0,0'
+$gl = New-Label 'Grid' $null; $gl.Margin = '0,6,0,0'
+$bar0.Controls.AddRange(@($gl, $gridBox, $showGrid, $lock, $reset, $status))
+$form.Controls.Add($canvas); $form.Controls.Add($bar0)
+
+# ---------- widget frame: drag by title, resize by corner, snap to grid ----------
+function Snap([double]$v) { [int]([math]::Round($v / $script:Grid) * $script:Grid) }
+$onDown = { param($s, $e)
+  if ($e.Button -ne 'Left' -or $lock.Checked) { return }
+  $w = $s.Tag; $w.BringToFront()
+  $script:Drag = @{ w = $w; mode = $s.Name; p0 = [Windows.Forms.Cursor]::Position; l0 = $w.Location; s0 = $w.Size; orig = (Get-Bounds) }; $w.Invalidate() }
+$onMove = { param($s, $e)
+  $d = $script:Drag; if (-not $d) { return }
+  $p = [Windows.Forms.Cursor]::Position; $dx = $p.X - $d.p0.X; $dy = $p.Y - $d.p0.Y; $o = $canvas.AutoScrollPosition
+  if ($d.mode -eq 'grip') { $sz = New-Object Drawing.Size([math]::Max(200, (Snap ($d.s0.Width + $dx))), [math]::Max(100, (Snap ($d.s0.Height + $dy)))); if ($sz -eq $d.w.Size) { return }; $d.w.Size = $sz }
+  else { $x = [math]::Max(0, (Snap ($d.l0.X - $o.X + $dx))) + $o.X; $y = [math]::Max(0, (Snap ($d.l0.Y - $o.Y + $dy))) + $o.Y; $pt = New-Object Drawing.Point($x, $y); if ($pt -eq $d.w.Location) { return }; $d.w.Location = $pt }
+  Resolve-Overlaps $d.w $d.orig }
+
+# ---------- keep widgets apart: whatever the moved or resized widget now covers is pushed out of the way ----------
+# Neighbours are worked out from where everything was when the drag began, so they spring back when you shrink or move away.
+$script:Gap = 20
+function Get-Bounds { $m = @{}; foreach ($k in $script:Widgets.Keys) { $w = $script:Widgets[$k]; if ($w.Visible) { $m[$k] = $w.Bounds } }; $m }
+function Resolve-Overlaps($mover, $orig) {
+  $gap = $script:Gap; $o = $canvas.AutoScrollPosition; $mk = $mover.Tag
+  $R = @{}; foreach ($k in $orig.Keys) { if ($k -ne $mk -and $script:Widgets[$k].Visible) { $R[$k] = $orig[$k] } }; $R[$mk] = $mover.Bounds
+  $queue = New-Object Collections.Generic.Queue[string]; $queue.Enqueue($mk); $guard = 0
+  while ($queue.Count -and $guard++ -lt 400) { $ak = $queue.Dequeue(); $a = $R[$ak]
+    foreach ($bk in @($R.Keys)) { if ($bk -eq $ak -or $bk -eq $mk) { continue }; $b = $R[$bk]
+      $zone = New-Object Drawing.Rectangle(($a.X - $gap + 1), ($a.Y - $gap + 1), ($a.Width + 2 * $gap - 2), ($a.Height + 2 * $gap - 2)); if (-not $zone.IntersectsWith($b)) { continue }
+      # which side b started on, relative to a (from the drag's start), decides the push direction
+      $ao = if ($orig[$ak]) { $orig[$ak] } else { $a }; $bo = if ($orig[$bk]) { $orig[$bk] } else { $b }
+      $dir = if ($bo.X -ge $ao.Right) { 'R' } elseif ($bo.Y -ge $ao.Bottom) { 'D' } elseif ($bo.Right -le $ao.X) { 'L' } elseif ($bo.Bottom -le $ao.Y) { 'U' }
+             else { $nx = (($bo.X + $bo.Width / 2) - ($ao.X + $ao.Width / 2)) / (($ao.Width + $bo.Width) / 2); $ny = (($bo.Y + $bo.Height / 2) - ($ao.Y + $ao.Height / 2)) / (($ao.Height + $bo.Height) / 2)
+                    if ([math]::Abs($nx) -ge [math]::Abs($ny)) { if ($nx -ge 0) { 'R' } else { 'L' } } else { if ($ny -ge 0) { 'D' } else { 'U' } } }
+      if ($dir -eq 'L' -and ($a.X - $gap - $b.Width - $o.X) -lt 0) { $dir = 'D' }; if ($dir -eq 'U' -and ($a.Y - $gap - $b.Height - $o.Y) -lt 0) { $dir = 'R' }
+      switch ($dir) { 'R' { $b.X = $a.Right + $gap } 'D' { $b.Y = $a.Bottom + $gap } 'L' { $b.X = $a.X - $gap - $b.Width } 'U' { $b.Y = $a.Y - $gap - $b.Height } }
+      $R[$bk] = $b; $queue.Enqueue($bk) } }
+  $canvas.SuspendLayout(); foreach ($k in $R.Keys) { if ($k -ne $mk -and $script:Widgets[$k].Bounds -ne $R[$k]) { $script:Widgets[$k].Bounds = $R[$k] } }; $canvas.ResumeLayout() }
+$onUp = { if ($script:Drag) { $dw = $script:Drag.w; $script:Drag = $null; $dw.Invalidate(); Save-Layout } }
+
+# Card frame like the flow map's drive cards: rounded corners, a coloured border per widget, a gradient title strip
+$script:WidgetColor = @{ files = @(60, 180, 160); flow = @(70, 120, 200); job = @(90, 170, 255); backups = @(226, 30, 42)
+  activity = @(120, 210, 140); drives = @(70, 120, 200); log = @(255, 170, 70); jobs = @(200, 160, 255) }
+$script:CardPad = 5; $script:CardRadius = 10
+function Card-Path([float]$x, [float]$y, [float]$w, [float]$h, [float]$r) {
+  $p = New-Object Drawing.Drawing2D.GraphicsPath; $d = 2 * $r
+  $p.AddArc($x, $y, $d, $d, 180, 90); $p.AddArc($x + $w - $d, $y, $d, $d, 270, 90); $p.AddArc($x + $w - $d, $y + $h - $d, $d, $d, 0, 90); $p.AddArc($x, $y + $h - $d, $d, $d, 90, 90); $p.CloseFigure(); $p }
+$onCardPaint = { param($s, $e)
+  $g = $e.Graphics; $g.SmoothingMode = 'AntiAlias'; $rgb = $script:WidgetColor[$s.Tag]; if (-not $rgb) { $rgb = @(90, 170, 255) }
+  $base = [Drawing.Color]::FromArgb($rgb[0], $rgb[1], $rgb[2]); $hot = $script:Drag -and $script:Drag.w -eq $s
+  $W = $s.ClientSize.Width; $H = $s.ClientSize.Height; $r = $script:CardRadius
+  if ($hot) { for ($i = 3; $i -ge 1; $i--) { $gp = New-Object Drawing.Pen([Drawing.Color]::FromArgb(35, $base), [float](2 * $i)); $pp = Card-Path $i $i ($W - 2 * $i - 1) ($H - 2 * $i - 1) $r; $g.DrawPath($gp, $pp); $gp.Dispose(); $pp.Dispose() } }
+  $card = Card-Path 1.5 1.5 ($W - 3.5) ($H - 3.5) $r
+  $fb = New-Object Drawing.SolidBrush($panel); $g.FillPath($fb, $card); $fb.Dispose()
+  # title strip: lighter gradient, clipped to the card's rounded top
+  $hh = $script:CardPad + 26; $g.SetClip($card)
+  $lg = New-Object Drawing.Drawing2D.LinearGradientBrush((New-Object Drawing.RectangleF(0, 0, $W, $hh)), [Drawing.Color]::FromArgb(68, 72, 82), [Drawing.Color]::FromArgb(50, 52, 58), 90); $g.FillRectangle($lg, 0, 0, $W, $hh); $lg.Dispose()
+  $ab = New-Object Drawing.SolidBrush([Drawing.Color]::FromArgb(200, $base)); $g.FillRectangle($ab, 0, 0, $W, 3); $ab.Dispose(); $g.ResetClip()
+  $sp = New-Object Drawing.Pen([Drawing.Color]::FromArgb(60, 0, 0, 0)); $g.DrawLine($sp, $script:CardPad, $hh, $W - $script:CardPad, $hh); $sp.Dispose()
+  $bp = New-Object Drawing.Pen([Drawing.Color]::FromArgb($(if ($hot) { 255 } else { 150 }), $base), [float]$(if ($hot) { 2 } else { 1.5 })); $g.DrawPath($bp, $card); $bp.Dispose(); $card.Dispose() }
+$onCardResize = { param($s, $e)
+  $p = Card-Path 0 0 $s.Width $s.Height ($script:CardRadius + 1); $old = $s.Region; $s.Region = New-Object Drawing.Region($p); $p.Dispose(); if ($old) { $old.Dispose() }; $s.Invalidate() }
+
+function New-Widget($key, $title, $content) {
+  $w = New-Object Windows.Forms.Panel; $w.BackColor = $bg; $w.Padding = New-Object Windows.Forms.Padding($script:CardPad); $w.Tag = $key; Set-DoubleBuffered $w
+  $w.Add_Paint($onCardPaint); $w.Add_Resize($onCardResize)
+  $hdr = New-Object Windows.Forms.Label; $hdr.Text = "  $title"; $hdr.Dock = 'Top'; $hdr.Height = 26; $hdr.BackColor = [Drawing.Color]::Transparent; $hdr.ForeColor = $fg
+  $hdr.Font = $hdrFont; $hdr.TextAlign = 'MiddleLeft'; $hdr.Cursor = [Windows.Forms.Cursors]::SizeAll; $hdr.Name = 'header'; $hdr.Tag = $w
+  $body = New-Object Windows.Forms.Panel; $body.Dock = 'Fill'; $body.BackColor = $panel; $body.Padding = '6,6,6,6'
+  $content.Dock = 'Fill'; $body.Controls.Add($content)
+  $w.Controls.Add($body); $w.Controls.Add($hdr)
+  # title-bar buttons: minimize (to the taskbar) and close (reopen from the Widgets menu)
+  foreach ($bt in @(@('min', [string][char]0xE921, 'Minimize to the taskbar'), @('close', [string][char]0xE8BB, 'Close (reopen from the Widgets menu)'))) {
+    $b = New-Object Windows.Forms.Label; $b.Name = $bt[0]; $b.Tag = $key; $b.Text = $bt[1]; $b.Font = New-Object Drawing.Font('Segoe MDL2 Assets', 7.5); $b.ForeColor = $dim
+    $b.Dock = 'Right'; $b.Width = 30; $b.TextAlign = 'MiddleCenter'; $b.BackColor = [Drawing.Color]::Transparent; $b.Cursor = [Windows.Forms.Cursors]::Hand
+    $b.Add_MouseEnter({ param($s) $s.ForeColor = [Drawing.Color]::White; $s.BackColor = $(if ($s.Name -eq 'close') { [Drawing.Color]::FromArgb(196, 43, 28) } else { [Drawing.Color]::FromArgb(84, 88, 98) }) })
+    $b.Add_MouseLeave({ param($s) $s.ForeColor = $dim; $s.BackColor = [Drawing.Color]::Transparent })
+    $b.Add_Click({ param($s) if ($s.Name -eq 'close') { Close-Widget $s.Tag } else { Minimize-Widget $s.Tag } })
+    $script:Tip.SetToolTip($b, $bt[2]); $hdr.Controls.Add($b) }
+  $grip = New-Object Windows.Forms.Label; $grip.Name = 'grip'; $grip.Tag = $w; $grip.Size = New-Object Drawing.Size(16, 16); $grip.Text = [string][char]0x25E2
+  $grip.ForeColor = $dim; $grip.BackColor = $panel; $grip.Font = New-Object Drawing.Font('Segoe UI', 9); $grip.Cursor = [Windows.Forms.Cursors]::SizeNWSE
+  $w.Controls.Add($grip); $grip.BringToFront()
+  $w.Add_Resize({ param($s, $e) $g = $s.Controls['grip']; $g.Location = New-Object Drawing.Point(($s.ClientSize.Width - 22), ($s.ClientSize.Height - 22)) })
+  foreach ($c in $hdr, $grip) { $c.Add_MouseDown($onDown); $c.Add_MouseMove($onMove); $c.Add_MouseUp($onUp) }
+  $canvas.Controls.Add($w); $script:Widgets[$key] = $w; $w }
+
+$script:Default = [ordered]@{
+  files = @(0, 0, 380, 860); flow = @(400, 0, 720, 400); job = @(1140, 0, 400, 160); backups = @(1140, 180, 400, 240)
+  activity = @(400, 420, 720, 220); drives = @(1140, 440, 400, 200); log = @(400, 660, 720, 200); jobs = @(1140, 660, 400, 200) }
+function Apply-Layout($map) { $o = $canvas.AutoScrollPosition
+  # widgets missing from a saved layout (added in a newer version) go below everything else
+  $bottom = 0; foreach ($k in $map.Keys) { $bottom = [math]::Max($bottom, $map[$k][1] + $map[$k][3]) }; $nextX = 0
+  foreach ($k in $script:Widgets.Keys) { $r = $map[$k]
+    if (-not $r) { $d = $script:Default[$k]; if ($map.Count) { $r = @($nextX, (Snap ($bottom + 20)), $d[2], $d[3]); $nextX += $d[2] + 20 } else { $r = $d } }
+    $script:Widgets[$k].SetBounds($r[0] + $o.X, $r[1] + $o.Y, $r[2], $r[3]) } }
+function Get-LayoutMap { $o = $canvas.AutoScrollPosition; $map = [ordered]@{}
+  # 5th value: 1 = shown, 2 = minimized (on the taskbar), 0 = closed
+  foreach ($k in $script:Widgets.Keys) { $w = $script:Widgets[$k]; $st = if ($w.Visible) { 1 } elseif ($script:Minimized.Contains($k)) { 2 } else { 0 }
+    $map[$k] = @(($w.Left - $o.X), ($w.Top - $o.Y), $w.Width, $w.Height, $st) }
+  $map }
+function Save-Layout([string]$path = $script:LayoutFile) { try { Get-LayoutMap | ConvertTo-Json -Compress | Set-Content $path -Encoding UTF8 } catch {} }
+function Load-Layout([string]$path = $script:LayoutFile) { $map = @{}
+  if (Test-Path $path) { try { $j = Get-Content $path -Raw | ConvertFrom-Json; foreach ($p in $j.PSObject.Properties) { $map[$p.Name] = @($p.Value) } } catch {} }
+  Apply-Layout $map; $script:Minimized.Clear()
+  foreach ($k in $script:Widgets.Keys) { $r = $map[$k]; $st = if ($r -and $r.Count -ge 5) { [int]$r[4] } else { 1 }
+    $script:Widgets[$k].Visible = ($st -eq 1); if ($st -eq 2) { $script:Minimized.Add($k) } }
+  Update-Taskbar }
+$reset.Add_Click({ Apply-Layout @{}; $script:Minimized.Clear(); foreach ($w in $script:Widgets.Values) { $w.Visible = $true }; Update-Taskbar; Save-Layout })
+
+# ---------- minimize / close / restore ----------
+$script:Minimized = New-Object Collections.Generic.List[string]
+function Widget-Title($k) { $script:Widgets[$k].Controls['header'].Text.Trim() }
+function Minimize-Widget($k) { $script:Widgets[$k].Visible = $false; if (-not $script:Minimized.Contains($k)) { $script:Minimized.Add($k) }; Update-Taskbar; Save-Layout
+  $status.Text = "Minimized $(Widget-Title $k) - click it on the taskbar to bring it back" }
+function Close-Widget($k) { $script:Widgets[$k].Visible = $false; [void]$script:Minimized.Remove($k); Update-Taskbar; Save-Layout
+  $status.Text = "Closed $(Widget-Title $k) - reopen it from the Widgets menu" }
+function Restore-Widget($k) { $w = $script:Widgets[$k]; [void]$script:Minimized.Remove($k)
+  $orig = Get-Bounds; $w.Visible = $true; $w.BringToFront(); Resolve-Overlaps $w $orig   # make room where it was
+  $canvas.ScrollControlIntoView($w); Update-Taskbar; Save-Layout; $status.Text = "Restored $(Widget-Title $k)" }
+
+# ---------- taskbar: minimized widgets, styled like the cards ----------
+$taskbar = New-Object Windows.Forms.Panel; $taskbar.Dock = 'Bottom'; $taskbar.Height = 44; $taskbar.BackColor = $bg; Set-DoubleBuffered $taskbar
+$taskbar.Add_Paint({ param($s, $e) $g = $e.Graphics; $W = $s.ClientSize.Width; $H = $s.ClientSize.Height
+  $lg = New-Object Drawing.Drawing2D.LinearGradientBrush((New-Object Drawing.RectangleF(0, 0, $W, $H)), [Drawing.Color]::FromArgb(58, 61, 70), [Drawing.Color]::FromArgb(36, 37, 42), 90); $g.FillRectangle($lg, 0, 0, $W, $H); $lg.Dispose()
+  $tp = New-Object Drawing.Pen([Drawing.Color]::FromArgb(150, $accent), 1.5); $g.DrawLine($tp, 0, 0.75, $W, 0.75); $tp.Dispose() })
+$tbItems = New-Object Windows.Forms.FlowLayoutPanel; $tbItems.Dock = 'Fill'; $tbItems.BackColor = [Drawing.Color]::Transparent; $tbItems.Padding = '8,6,0,0'; $tbItems.WrapContents = $false
+$tbClock = New-Object Windows.Forms.Label; $tbClock.Dock = 'Right'; $tbClock.Width = 190; $tbClock.TextAlign = 'MiddleRight'; $tbClock.ForeColor = $dim; $tbClock.BackColor = [Drawing.Color]::Transparent; $tbClock.Padding = '0,0,12,0'
+$tbEmpty = New-Object Windows.Forms.Label; $tbEmpty.AutoSize = $true; $tbEmpty.ForeColor = [Drawing.Color]::FromArgb(110, 112, 120); $tbEmpty.BackColor = [Drawing.Color]::Transparent; $tbEmpty.Margin = '4,8,0,0'
+$tbEmpty.Text = 'Minimized widgets appear here'
+$taskbar.Controls.Add($tbItems); $taskbar.Controls.Add($tbClock); $tbItems.BringToFront()
+$form.Controls.Add($taskbar)
+function New-TaskButton($k) {
+  $b = New-Object Windows.Forms.Label; $b.Tag = $k; $b.Size = New-Object Drawing.Size(178, 32); $b.Margin = '0,0,8,0'; $b.Cursor = [Windows.Forms.Cursors]::Hand; Set-DoubleBuffered $b
+  $script:Tip.SetToolTip($b, "Restore $(Widget-Title $k)")
+  $b.Add_MouseEnter({ param($s) $script:HotTask = $s.Tag; $s.Invalidate() }); $b.Add_MouseLeave({ param($s) $script:HotTask = $null; $s.Invalidate() })
+  $b.Add_Click({ param($s) Restore-Widget $s.Tag })
+  $b.Add_Paint({ param($s, $e)
+    $g = $e.Graphics; $g.SmoothingMode = 'AntiAlias'; $k = $s.Tag; $rgb = $script:WidgetColor[$k]; $base = [Drawing.Color]::FromArgb($rgb[0], $rgb[1], $rgb[2]); $hot = ($script:HotTask -eq $k)
+    $p = Card-Path 1 1 ($s.Width - 3) ($s.Height - 3) 8
+    $lg = New-Object Drawing.Drawing2D.LinearGradientBrush((New-Object Drawing.RectangleF(0, 0, $s.Width, $s.Height)), $(if ($hot) { [Drawing.Color]::FromArgb(80, 85, 98) } else { [Drawing.Color]::FromArgb(64, 68, 78) }), [Drawing.Color]::FromArgb(40, 42, 48), 90)
+    $g.FillPath($lg, $p); $lg.Dispose()
+    if ($hot) { $gl = New-Object Drawing.Pen([Drawing.Color]::FromArgb(60, $base), 4); $g.DrawPath($gl, $p); $gl.Dispose() }
+    $bp = New-Object Drawing.Pen([Drawing.Color]::FromArgb($(if ($hot) { 255 } else { 160 }), $base), 1.5); $g.DrawPath($bp, $p); $bp.Dispose(); $p.Dispose()
+    $db = New-Object Drawing.SolidBrush($base); $g.FillEllipse($db, 11, ($s.Height / 2 - 5), 10, 10); $db.Dispose()
+    $tb = New-Object Drawing.SolidBrush($fg); $sf = New-Object Drawing.StringFormat; $sf.LineAlignment = 'Center'; $sf.Trimming = 'EllipsisCharacter'; $sf.FormatFlags = 'NoWrap'
+    $g.DrawString((Widget-Title $k), $hdrFont, $tb, (New-Object Drawing.RectangleF(28, 0, ($s.Width - 52), $s.Height)), $sf); $tb.Dispose(); $sf.Dispose()
+    $ib = New-Object Drawing.SolidBrush($(if ($hot) { [Drawing.Color]::White } else { $dim })); $g.DrawString([string][char]0xE923, (New-Object Drawing.Font('Segoe MDL2 Assets', 7.5)), $ib, ($s.Width - 22), ($s.Height / 2 - 6)); $ib.Dispose() })
+  $b }
+function Update-Taskbar {
+  $tbItems.SuspendLayout(); $tbItems.Controls.Clear()
+  if ($script:Minimized.Count) { foreach ($k in $script:Minimized) { $tbItems.Controls.Add((New-TaskButton $k)) } } else { $tbItems.Controls.Add($tbEmpty) }
+  $tbItems.ResumeLayout(); Update-Clock }
+function Update-Clock { $closed = @($script:Widgets.Keys | Where-Object { -not $script:Widgets[$_].Visible -and -not $script:Minimized.Contains($_) }).Count
+  $tbClock.Text = $(if ($closed) { "$closed closed  |  " } else { '' }) + (Get-Date).ToString('ddd h:mm tt') }
+
+# ---------- widget: files ----------
+$fw = New-Object Windows.Forms.TableLayoutPanel; $fw.RowCount = 3; $fw.ColumnCount = 1
+[void]$fw.RowStyles.Add((New-Object Windows.Forms.RowStyle('Percent', 45))); [void]$fw.RowStyles.Add((New-Object Windows.Forms.RowStyle('Percent', 55))); [void]$fw.RowStyles.Add((New-Object Windows.Forms.RowStyle('AutoSize')))
+$tree = Style (New-Object Windows.Forms.TreeView); $tree.Dock = 'Fill'; $tree.HideSelection = $false; $tree.BorderStyle = 'None'
+foreach ($d in $script:Letters) { if (Test-Path "${d}:\") { $n = $tree.Nodes.Add("${d}:\", "${d}:\"); $n.Tag = "${d}:\"; [void]$n.Nodes.Add('...') } }
+$tree.Add_BeforeExpand({ param($s, $e)
+  $n = $e.Node; if ($n.Nodes.Count -eq 1 -and $n.Nodes[0].Text -eq '...') { $n.Nodes.Clear()
+    try { foreach ($dir in [IO.Directory]::GetDirectories($n.Tag) | Sort-Object) { $name = [IO.Path]::GetFileName($dir); if ($name -match '^\$|^System Volume Information$') { continue }
+      $c = $n.Nodes.Add($name); $c.Tag = $dir; try { if ([IO.Directory]::EnumerateDirectories($dir).GetEnumerator().MoveNext()) { [void]$c.Nodes.Add('...') } } catch {} } } catch {} } })
+$files = Style (New-Object Windows.Forms.ListView); $files.Dock = 'Fill'; $files.View = 'Details'; $files.FullRowSelect = $true; $files.BorderStyle = 'None'
+[void]$files.Columns.Add('Name', 230); [void]$files.Columns.Add('Size', 80, 'Right'); [void]$files.Columns.Add('Modified', 120)
+$tree.Add_AfterSelect({ param($s, $e)
+  $files.BeginUpdate(); $files.Items.Clear(); $p = $e.Node.Tag
+  try { $i = 0; foreach ($f in (New-Object IO.DirectoryInfo($p)).EnumerateFileSystemInfos()) { if (++$i -gt 3000) { break }
+      $it = New-Object Windows.Forms.ListViewItem($f.Name); $it.Tag = $f.FullName
+      if ($f -is [IO.DirectoryInfo]) { [void]$it.SubItems.Add('<folder>'); $it.ForeColor = $accent } else { [void]$it.SubItems.Add((Fmt-Bytes $f.Length)) }
+      [void]$it.SubItems.Add($f.LastWriteTime.ToString('yyyy-MM-dd HH:mm')); [void]$files.Items.Add($it) } } catch {}
+  $files.EndUpdate() })
+$files.Add_DoubleClick({ $sel = $files.SelectedItems; if ($sel.Count -eq 1 -and (Test-Path -LiteralPath $sel[0].Tag -PathType Container)) {
+    $target = $sel[0].Tag; $node = $tree.SelectedNode; $node.Expand(); foreach ($c in $node.Nodes) { if ($c.Tag -eq $target) { $tree.SelectedNode = $c; break } } } })
+$btns = New-Object Windows.Forms.FlowLayoutPanel; $btns.AutoSize = $true; $btns.Dock = 'Fill'
+$send = New-Button 'Copy paths'; $send.BackColor = [Drawing.Color]::FromArgb(40, 90, 150)
+$open = New-Button 'Open in Explorer'
+$send.Add_Click({
+  # copies the selection as a list (handy for an AI assistant, a script or a ticket) and saves it to selection.txt
+  $paths = @($files.SelectedItems | ForEach-Object { $_.Tag }); if (-not $paths.Count -and $tree.SelectedNode) { $paths = @($tree.SelectedNode.Tag) }
+  if (-not $paths.Count) { return }
+  $text = "Selected in ${script:AppName}:`r`n" + (($paths | ForEach-Object { "- $_" }) -join "`r`n")
+  Set-Content (Join-Path $script:AppHome 'selection.txt') $text -Encoding UTF8; [Windows.Forms.Clipboard]::SetText($text)
+  $status.Text = "Copied $($paths.Count) path(s) to the clipboard (also saved to selection.txt)" })
+$open.Add_Click({ $p = if ($files.SelectedItems.Count) { $files.SelectedItems[0].Tag } elseif ($tree.SelectedNode) { $tree.SelectedNode.Tag }; if ($p) { Start-Process explorer.exe "/select,`"$p`"" } })
+$btns.Controls.AddRange(@($send, $open))
+$fw.Controls.Add($tree, 0, 0); $fw.Controls.Add($files, 0, 1); $fw.Controls.Add($btns, 0, 2)
+[void](New-Widget 'files' 'Files' $fw)
+
+# ---------- widget: current job ----------
+$job = New-Object Windows.Forms.TableLayoutPanel; $job.ColumnCount = 1; $job.RowCount = 4
+$jobName = New-Label 'No job running' $bold
+$bar = New-Object Windows.Forms.ProgressBar; $bar.Dock = 'Fill'; $bar.Height = 26; $bar.Maximum = 1000; $bar.Margin = '0,6,0,6'
+$jobEta = New-Label '' $null
+$jobText = New-Label '' $null; $jobText.ForeColor = $dim
+$job.Controls.AddRange(@($jobName, $bar, $jobEta, $jobText))
+[void](New-Widget 'job' 'Current job' $job)
+
+# ---------- widget: jobs ----------
+$jobs = Style (New-Object Windows.Forms.ListView); $jobs.View = 'Details'; $jobs.FullRowSelect = $true; $jobs.BorderStyle = 'None'
+[void]$jobs.Columns.Add('Job', 170); [void]$jobs.Columns.Add('Progress', 70, 'Right'); [void]$jobs.Columns.Add('Updated', 80); [void]$jobs.Columns.Add('Status', 600)
+[void](New-Widget 'jobs' 'Jobs' $jobs)
+
+# ---------- widget: drives ----------
+$drives = New-Object Windows.Forms.TableLayoutPanel; $drives.ColumnCount = 3
+[void]$drives.ColumnStyles.Add((New-Object Windows.Forms.ColumnStyle('AutoSize'))); [void]$drives.ColumnStyles.Add((New-Object Windows.Forms.ColumnStyle('Percent', 100))); [void]$drives.ColumnStyles.Add((New-Object Windows.Forms.ColumnStyle('AutoSize')))
+$script:DriveBars = @{}
+foreach ($d in $script:Letters) { $v = Get-Volume -DriveLetter $d -ErrorAction SilentlyContinue; if (-not $v) { continue }
+  $lab = New-Label ("{0}:  {1}" -f $d, $(if ($v.FileSystemLabel) { $v.FileSystemLabel } else { 'Local disk' })) $null; $lab.Margin = '0,6,6,0'
+  $pb = New-Object Windows.Forms.ProgressBar; $pb.Dock = 'Top'; $pb.Maximum = 1000; $pb.Height = 18; $pb.Margin = '4,6,4,4'
+  $free = New-Label '' $null; $free.ForeColor = $dim; $free.Margin = '6,6,0,0'
+  $drives.Controls.AddRange(@($lab, $pb, $free)); $script:DriveBars[$d] = @($pb, $free) }
+[void](New-Widget 'drives' 'Drives' $drives)
+
+# ---------- widget: backups (File History + Backblaze) ----------
+$bk = New-Object Windows.Forms.TableLayoutPanel; $bk.ColumnCount = 1; $bk.RowCount = 8; $bk.AutoScroll = $true
+function New-Bar { $b = New-Object Windows.Forms.ProgressBar; $b.Dock = 'Top'; $b.Height = 16; $b.Maximum = 1000; $b.Margin = '0,2,0,4'; $b }
+$fhTitle = New-Label 'File History' $hdrFont; $fhBar = New-Bar; $fhLine1 = New-Label '' $null; $fhLine2 = New-Label '' $null; $fhLine2.ForeColor = $dim
+$bzTitle = New-Label 'Backblaze  (offsite)' $hdrFont; $bzTitle.Margin = '3,12,3,0'; $bzBar = New-Bar; $bzLine1 = New-Label '' $null; $bzLine2 = New-Label '' $null; $bzLine2.ForeColor = $dim
+$bk.Controls.AddRange(@($fhTitle, $fhBar, $fhLine1, $fhLine2, $bzTitle, $bzBar, $bzLine1, $bzLine2))
+[void](New-Widget 'backups' 'Backups' $bk)
+
+# File History's "protected up to" time comes from its COM interface (fhcfg); everything else from its own Config1.xml
+$script:FhReady = $false
+try { Add-Type -TypeDefinition @"
+using System; using System.Runtime.InteropServices;
+namespace BPFH {
+  [ComImport, Guid("6A5FEA5B-BF8F-4EE5-B8C3-44D8A0D7331C"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  interface IFhConfigMgr { [PreserveSig] int LoadConfiguration(); void m1(); void m2(); void m3(); void m4(); void m5(); void m6();
+    [PreserveSig] int GetBackupStatus(out int status); void m8(); void m9(); void m10(); void m11(); void m12();
+    [PreserveSig] int QueryProtectionStatus(out uint state, [MarshalAs(UnmanagedType.BStr)] out string until); }
+  [ComImport, Guid("ED43BB3C-09E9-498a-9DF6-2177244C6DB4")] class FhConfigMgr {}
+  public static class Q { public static string Until() { var fh = (IFhConfigMgr)new FhConfigMgr(); if (fh.LoadConfiguration() != 0) return null;
+      uint st; string until; return fh.QueryProtectionStatus(out st, out until) == 0 ? until : null; } }
+}
+"@; $script:FhReady = $true } catch {}
+$script:Fh = $null; $script:Alerts = [ordered]@{}
+function Get-FhInfo {
+  $cfg = Join-Path $env:LOCALAPPDATA 'Microsoft\Windows\FileHistory\Configuration\Config1.xml'
+  if (-not (Test-Path $cfg)) { return @{ configured = $false } }
+  $x = [xml](Get-Content $cfg -Raw); $c = $x.DataProtectionUserConfig
+  $folders = @($c.Library | ForEach-Object { $_.Folder }) + @($c.UserFolder) | Where-Object { $_ } | Select-Object -Unique
+  $excl = @($c.FolderExclude)
+  $folders = @($folders | Where-Object { $f = $_; -not ($excl | Where-Object { $f -like "$_*" }) })
+  $tUrl = [string]$c.Target.TargetUrl; $tRoot = if ($tUrl) { Join-Path $tUrl ('FileHistory\' + (Split-Path (Split-Path ([string]$c.Target.TargetConfigPath1)))) }
+  $last = @($c.LocalCatalogPath1, $c.LocalCatalogPath2 | Where-Object { $_ -and (Test-Path $_) } | ForEach-Object { (Get-Item $_).LastWriteTime }) | Sort-Object -Descending | Select-Object -First 1
+  $tcat = if ($tRoot) { Join-Path $tRoot 'Configuration' }; $tLast = $null
+  if ($tcat -and (Test-Path $tcat)) { $tLast = Get-ChildItem $tcat -Filter 'Catalog*.edb' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1 -ExpandProperty LastWriteTime }
+  @{ configured = $true; enabled = ([string]$c.DPStatus -eq 'ENABLED'); target = $tUrl; targetName = [string]$c.Target.TargetName; targetRoot = $tRoot
+     targetLetter = $(if ($tUrl -match '^([A-Za-z]):') { $Matches[1].ToUpper() }); everySec = [int]$c.DPFrequency; folders = $folders
+     sourceLetters = @($folders | Where-Object { $_ -match '^([A-Za-z]):' } | ForEach-Object { $_.Substring(0, 1).ToUpper() } | Select-Object -Unique)
+     lastActivity = $(if ($tLast -and (-not $last -or $tLast -gt $last)) { $tLast } else { $last }); targetPresent = [bool]($tUrl -and (Test-Path $tUrl)) } }
+$script:BzSamples = New-Object Collections.Generic.List[object]
+function Fmt-Span($sec) { $t = [TimeSpan]::FromSeconds($sec); if ($t.TotalDays -ge 1) { '{0}d {1}h' -f [int][math]::Floor($t.TotalDays), $t.Hours } elseif ($t.TotalHours -ge 1) { '{0}h {1}m' -f [int][math]::Floor($t.TotalHours), $t.Minutes } else { '{0}m' -f [math]::Max(1, $t.Minutes) } }
+function Fmt-Ago($t) { if (-not $t) { 'never' } else { $s = ((Get-Date) - $t).TotalSeconds; if ($s -lt 90) { 'just now' } else { (Fmt-Span $s) + ' ago' } } }
+function Update-Backups {
+  # ----- File History -----
+  try { $fh = Get-FhInfo; $script:Fh = $fh
+    if (-not $fh.configured) { $fhTitle.Text = 'File History'; $fhBar.Value = 0; $fhLine1.Text = 'Not set up on this PC. Settings > Update & Security > Backup turns it on.'; $fhLine2.Text = ''; $script:Alerts.Remove('fh') }
+    else {
+      $fhTitle.Text = 'File History  (to {0})' -f $(if ($fh.targetName) { $fh.targetName } else { $fh.target })
+      $ageH = if ($fh.lastActivity) { ((Get-Date) - $fh.lastActivity).TotalHours } else { 1e9 }; $limit = [double]$script:Settings.alertFileHistoryHours
+      $fhBar.Value = [int](1000 * [math]::Max(0, [math]::Min(1, 1 - $ageH / $limit)))   # full right after a backup, empty when overdue
+      $fhLine1.Text = '{0} - last backup activity {1} - runs every {2}' -f $(if ($fh.enabled) { 'On' } else { 'OFF' }), (Fmt-Ago $fh.lastActivity), (Fmt-Span $fh.everySec)
+      $u = if ($script:FhReady) { try { [BPFH.Q]::Until() -replace '[^\x20-\x7E]', '' } catch { $null } }
+      $fhLine2.Text = ('{0} folders protected{1}{2}' -f $fh.folders.Count, $(if ($u) { " - protected up to $u" } else { '' }), $(if (-not $fh.targetPresent) { ' - BACKUP DRIVE NOT CONNECTED' } else { '' }))
+      if (-not $fh.enabled) { $script:Alerts['fh'] = 'File History is turned off' }
+      elseif (-not $fh.targetPresent) { $script:Alerts['fh'] = 'File History backup drive is not connected' }
+      elseif ($ageH -gt $limit) { $script:Alerts['fh'] = 'File History has not backed up for ' + (Fmt-Span ($ageH * 3600)) }
+      else { $script:Alerts.Remove('fh') } } } catch { $fhLine1.Text = 'File History status unavailable: ' + $_.Exception.Message }
+  # ----- Backblaze: totals and remaining from its own report files -----
+  $r = 'C:\ProgramData\Backblaze\bzdata'
+  if (-not (Test-Path "$r\bzreports")) { $bzBar.Value = 0; $bzLine1.Text = 'Backblaze is not installed (optional - any offsite backup works alongside).'; $bzLine2.Text = ''; $script:Bz = $null; return }
+  try {
+    $tot = [xml](Get-Content "$r\bzreports\bzstat_totalbackup.xml" -Raw); $rem = [xml](Get-Content "$r\bzreports\bzstat_remainingbackup.xml" -Raw); $ov = [xml](Get-Content "$r\overviewstatus.xml" -Raw)
+    $tb = [double]$tot.contents.totals.totnumbytesforbackup; $rb = [double]$rem.contents.remaining.remainingnumbytesforbackup; $rf = [double]$rem.contents.remaining.remainingnumfilesforbackup
+    if ($tb -gt 0) { $bzBar.Value = [int](1000 * [math]::Max(0.0, ($tb - $rb)) / $tb) }
+    $now = Get-Date; if (-not $script:BzSamples.Count -or $script:BzSamples[$script:BzSamples.Count - 1].b -ne $rb) { $script:BzSamples.Add(@{ t = $now; b = $rb }) }
+    while ($script:BzSamples.Count -gt 2 -and ($now - $script:BzSamples[0].t).TotalMinutes -gt 30) { $script:BzSamples.RemoveAt(0) }
+    $rate = 0; if ($script:BzSamples.Count -ge 2) { $f = $script:BzSamples[0]; $dt = ($now - $f.t).TotalSeconds; if ($dt -gt 30 -and $f.b -gt $rb) { $rate = ($f.b - $rb) / $dt } }
+    $state = $ov.status.bztransmit.cur_state; $cur = $ov.status.bztransmit.current_file_fullpath
+    $bzLine1.Text = '{0:N1}% uploaded - {1} in {2:N0} files left{3}' -f (100 * ($tb - $rb) / [math]::Max(1.0, $tb)), (Fmt-Bytes $rb), $rf, $(if ($rate -gt 0) { ' - {0}/s, about {1} left' -f (Fmt-Bytes $rate), (Fmt-Span ($rb / $rate)) } else { '' })
+    $vols = ([xml](Get-Content "$r\bzvolumes.xml" -Raw)).contents.bzvolume
+    $per = foreach ($v in $rem.contents.bzvolume) { $vx = $vols | Where-Object { $_.bzVolumeGuid -eq $v.bzVolumeGuid } | Select-Object -First 1
+      $lt = if ($vx) { [char][Convert]::ToInt32($vx.mountPointPathHex.Substring(0, 2), 16) } else { '?' }
+      '{0}: {1}' -f $lt, (Fmt-Bytes ([double]$v.pervol_remaining_files_numbytes)) }
+    $ok = 0; $fail = 0; try { $us = [xml](Get-Content "$r\bzreports\bzstat_upload_success.xml" -Raw); $last = @($us.upload_success_history.one_upload_success_stat)[-1]; $ok = [int]$last.num_upload_success; $fail = [int]$last.num_upload_fail_UnknownReason } catch {}
+    $script:Bz = @{ state = $state; drive = $(if ($cur -match '^([A-Za-z]):') { $Matches[1].ToUpper() }); pct = 100 * ($tb - $rb) / [math]::Max(1.0, $tb); left = $rb; leftFiles = $rf; total = $tb
+      rate = $rate; current = $cur; perDrive = @($per); okToday = $ok; failToday = $fail }
+    $bzLine2.Text = ($(if ($state -eq 'transmitting') { 'Uploading ' + [IO.Path]::GetFileName($cur) } else { "State: $state" })) + "`r`nLeft per drive: " + ($per -join '   ')
+    $hb = Join-Path $r 'bzreports\bzserv_heartbeat.txt'; $hbAge = if (Test-Path $hb) { ((Get-Date) - (Get-Item $hb).LastWriteTime).TotalHours } else { 1e9 }
+    if ($hbAge -gt [double]$script:Settings.alertBackblazeHours) { $script:Alerts['bz'] = 'Backblaze has not checked in for ' + (Fmt-Span ($hbAge * 3600)) } else { $script:Alerts.Remove('bz') }
+  } catch { $bzLine1.Text = 'Backblaze status unavailable: ' + $_.Exception.Message } }
+# ---------- widget: activity (disk and network, with history graphs) ----------
+$act = New-Object Windows.Forms.Panel; $act.BackColor = $panel; Set-DoubleBuffered $act
+$script:Perf = [ordered]@{}; $script:Hist = @{}; $script:ActRows = @()
+try { foreach ($inst in (New-Object Diagnostics.PerformanceCounterCategory('PhysicalDisk')).GetInstanceNames() | Sort-Object { $_.Split(' ')[-1] }) { if ($inst -eq '_Total') { continue }
+    foreach ($l in ($inst.Split(' ') | Where-Object { $_ -match '^[A-Z]:$' })) { $script:Perf[$l] = @{
+        r = New-Object Diagnostics.PerformanceCounter('PhysicalDisk', 'Disk Read Bytes/sec', $inst); w = New-Object Diagnostics.PerformanceCounter('PhysicalDisk', 'Disk Write Bytes/sec', $inst)
+        idle = New-Object Diagnostics.PerformanceCounter('PhysicalDisk', '% Idle Time', $inst) } } }
+  $script:Net = @(foreach ($inst in (New-Object Diagnostics.PerformanceCounterCategory('Network Interface')).GetInstanceNames()) { @{ up = New-Object Diagnostics.PerformanceCounter('Network Interface', 'Bytes Sent/sec', $inst); down = New-Object Diagnostics.PerformanceCounter('Network Interface', 'Bytes Received/sec', $inst) } })
+  foreach ($p in $script:Perf.Values) { [void]$p.r.NextValue(); [void]$p.w.NextValue(); [void]$p.idle.NextValue() }; foreach ($n in $script:Net) { [void]$n.up.NextValue(); [void]$n.down.NextValue() }
+} catch {}
+$script:DriveKind = @{}; try { foreach ($pd in Get-PhysicalDisk) { foreach ($pt in Get-Partition -DiskNumber $pd.DeviceId -ErrorAction SilentlyContinue | Where-Object DriveLetter) { $script:DriveKind["$($pt.DriveLetter):"] = "$($pd.MediaType) $($pd.BusType)" } } } catch {}
+function Add-Hist($k, [double]$v) { if (-not $script:Hist[$k]) { $script:Hist[$k] = New-Object Collections.Generic.List[double] }; $h = $script:Hist[$k]; $h.Add($v); while ($h.Count -gt 180) { $h.RemoveAt(0) } }
+function Update-Activity {
+  $rows = @()
+  foreach ($k in $script:Perf.Keys) { $p = $script:Perf[$k]; $rd = $p.r.NextValue(); $wr = $p.w.NextValue(); $busy = [math]::Min(100, [math]::Max(0, 100 - $p.idle.NextValue()))
+    Add-Hist $k $busy; $script:DStat[$k.Substring(0, 1)] = @{ rd = $rd; wr = $wr; busy = $busy }
+    $rows += @{ key = $k; label = "$k  $($script:DriveKind[$k])"; text = 'read {0}/s   write {1}/s   busy {2:N0}%' -f (Fmt-Bytes $rd), (Fmt-Bytes $wr), $busy; max = 100; color = $accent } }
+  if ($script:Net) { $up = 0; $dn = 0; foreach ($n in $script:Net) { $up += $n.up.NextValue(); $dn += $n.down.NextValue() }
+    Add-Hist 'net' ($up * 8 / 1e6); $script:NetUp = $up
+    $rows += @{ key = 'net'; label = 'Network'; text = 'up {0:N1} Mbit/s   down {1:N1} Mbit/s' -f ($up * 8 / 1e6), ($dn * 8 / 1e6); max = 10; color = [Drawing.Color]::FromArgb(120, 210, 140) } }
+  $script:ActRows = $rows; $act.Invalidate() }
+$act.Add_Paint({ param($s, $e)
+  $g = $e.Graphics; $g.SmoothingMode = 'AntiAlias'; $rows = $script:ActRows; if (-not $rows.Count) { return }
+  $fgB = New-Object Drawing.SolidBrush($fg); $dimB = New-Object Drawing.SolidBrush($dim); $gridP = New-Object Drawing.Pen([Drawing.Color]::FromArgb(70, 72, 78))
+  $W = $s.ClientSize.Width; $rh = [math]::Max(34, [int]($s.ClientSize.Height / $rows.Count)); $tw = [math]::Min(330, [int]($W * 0.5)); $y = 0
+  foreach ($r in $rows) {
+    $g.DrawString($r.label, $hdrFont, $fgB, 0, $y + 2); $g.DrawString($r.text, $font, $dimB, 0, $y + 20)
+    $x0 = $tw + 8; $gw = $W - $x0 - 4; $gh = $rh - 10; $top = $y + 4
+    if ($gw -gt 40) { $g.DrawRectangle($gridP, $x0, $top, $gw, $gh)
+      $h = $script:Hist[$r.key]; if ($h -and $h.Count -gt 1) { $mx = [math]::Max($r.max, ($h | Measure-Object -Maximum).Maximum)
+        $pts = New-Object 'Collections.Generic.List[Drawing.PointF]'; $n = 180; $step = $gw / ($n - 1); $start = $n - $h.Count
+        for ($i = 0; $i -lt $h.Count; $i++) { $pts.Add((New-Object Drawing.PointF(($x0 + ($start + $i) * $step), ($top + $gh - ($h[$i] / $mx) * ($gh - 2))))) }
+        $pen = New-Object Drawing.Pen($r.color, 1.6); $g.DrawLines($pen, $pts.ToArray()); $pen.Dispose()
+        $g.DrawString($(if ($r.key -eq 'net') { 'peak {0:N0} Mbit/s, last 3 min' -f $mx } else { 'busy %, last 3 min' }), $font, $dimB, $x0 + 4, $top + 1) } }
+    $y += $rh }
+  $fgB.Dispose(); $dimB.Dispose(); $gridP.Dispose() })
+$act.Add_Resize({ $act.Invalidate() })
+[void](New-Widget 'activity' 'Activity' $act)
+
+# ---------- widget: live log ----------
+$lw = New-Object Windows.Forms.TableLayoutPanel; $lw.RowCount = 2; $lw.ColumnCount = 1
+[void]$lw.RowStyles.Add((New-Object Windows.Forms.RowStyle('Percent', 100))); [void]$lw.RowStyles.Add((New-Object Windows.Forms.RowStyle('AutoSize')))
+$log = Style (New-Object Windows.Forms.ListView); $log.Dock = 'Fill'; $log.View = 'Details'; $log.FullRowSelect = $true; $log.BorderStyle = 'None'; $log.Font = $mono
+[void]$log.Columns.Add('Time', 70); [void]$log.Columns.Add('Log', 120); [void]$log.Columns.Add('Action', 120); [void]$log.Columns.Add('From', 420); [void]$log.Columns.Add('To / detail', 420)
+$foot = New-Object Windows.Forms.FlowLayoutPanel; $foot.AutoSize = $true; $foot.Dock = 'Fill'
+$follow = New-Object Windows.Forms.CheckBox; $follow.Text = 'Follow new entries'; $follow.Checked = $true; $follow.AutoSize = $true; $follow.ForeColor = $fg
+$onlyErr = New-Object Windows.Forms.CheckBox; $onlyErr.Text = 'Errors only'; $onlyErr.AutoSize = $true; $onlyErr.ForeColor = $fg
+$foot.Controls.AddRange(@($follow, $onlyErr))
+$lw.Controls.Add($log, 0, 0); $lw.Controls.Add($foot, 0, 1)
+[void](New-Widget 'log' 'Live file operations' $lw)
+
+
+# ---------- updates ----------
+function Color-For($act) {
+  if ($act -match 'error|differs') { return [Drawing.Color]::FromArgb(255, 110, 110) }
+  if ($act -match 'remove|delete|recycle|REMOVED') { return [Drawing.Color]::FromArgb(255, 180, 90) }
+  if ($act -match 'hold') { return $dim }
+  if ($act -match 'copy') { return [Drawing.Color]::FromArgb(120, 210, 140) }
+  if ($act -match 'move') { return $fg }
+  return [Drawing.Color]::FromArgb(180, 180, 230) }
+
+function Read-NewLines($name) {
+  $path = if ([IO.Path]::IsPathRooted($name)) { $name } else { Join-Path $script:Root $name }; if (-not (Test-Path -LiteralPath $path)) { return @() }
+  $fs = [IO.File]::Open($path, 'Open', 'Read', 'ReadWrite, Delete')
+  try {
+    $len = $fs.Length
+    if (-not $script:Pos.ContainsKey($name) -or $len -lt $script:Pos[$name]) { $script:Pos[$name] = [math]::Max(0, $len - 16KB); $script:Partial[$name] = ''; $skipFirst = $script:Pos[$name] -gt 0 } else { $skipFirst = $false }
+    if ($len -eq $script:Pos[$name]) { return @() }
+    $fs.Position = $script:Pos[$name]; $buf = New-Object byte[] ([math]::Min($len - $script:Pos[$name], 4MB)); $n = $fs.Read($buf, 0, $buf.Length); $script:Pos[$name] += $n
+    $text = $script:Partial[$name] + [Text.Encoding]::UTF8.GetString($buf, 0, $n)
+    $cut = $text.LastIndexOf("`n"); if ($cut -lt 0) { $script:Partial[$name] = $text; return @() }
+    $script:Partial[$name] = $text.Substring($cut + 1)
+    $lines = $text.Substring(0, $cut).Split("`n") | ForEach-Object { $_.TrimEnd("`r").TrimStart([char]0xFEFF) } | Where-Object { $_ }
+    if ($skipFirst) { $lines = $lines | Select-Object -Skip 1 }
+    return @($lines)
+  } finally { $fs.Dispose() } }
+
+$script:Primed = @{}
+function Update-Log {
+  $new = New-Object Collections.Generic.List[object]
+  foreach ($name in $script:Logs) { $live = $script:Primed[$name]; $script:Primed[$name] = $true; foreach ($l in (Read-NewLines $name)) {
+      $c = $l.Split("`t")
+      if ($c[0] -match '^(status|act|action)$') { continue }   # header row
+      if ($c.Count -ge 3) { $row = @($c[0], $c[1], $c[2]) }
+      elseif ($c.Count -eq 2) { $row = @($c[0], $c[1], '') } else { $row = @('log', $l, '') }
+      $new.Add(@([IO.Path]::GetFileName($name), $row))
+      if (-not $live) { continue }   # flow map: only entries that arrive while the monitor is open (not history read at startup)
+      $sd = if ($row[1] -match '^([A-Za-z]):') { $Matches[1].ToUpper() }; $dd = if ($row[2] -match '^([A-Za-z]):') { $Matches[1].ToUpper() }
+      if ($row[0] -match 'move|copy|restore' -and $sd -and $dd -and $sd -ne $dd) { Add-Flow $sd $dd $(if ($row[0] -match 'copy') { 'copying' } else { 'moving' }) $(if ($row[0] -match 'copy') { [Drawing.Color]::FromArgb(120, 210, 140) } else { [Drawing.Color]::FromArgb(90, 170, 255) }) }
+      elseif ($row[0] -match 'remove|delete|REMOVED' -and $sd) { $script:DelPulse[$sd] = Get-Date } } }
+  if (-not $new.Count) { return }
+  $take = if ($new.Count -gt 400) { $new.GetRange($new.Count - 400, 400) } else { $new }
+  foreach ($x in $new) { $a = $x[1][0]; if (-not $script:Counts[$a]) { $script:Counts[$a] = 0 }; $script:Counts[$a]++ }
+  $log.BeginUpdate()
+  foreach ($x in $take) { $row = $x[1]; if ($onlyErr.Checked -and $row[0] -notmatch 'error') { continue }
+    $it = New-Object Windows.Forms.ListViewItem((Get-Date).ToString('HH:mm:ss')); [void]$it.SubItems.Add($x[0]); [void]$it.SubItems.Add($row[0]); [void]$it.SubItems.Add($row[1]); [void]$it.SubItems.Add($row[2])
+    $it.ForeColor = Color-For $row[0]; [void]$log.Items.Add($it) }
+  while ($log.Items.Count -gt 3000) { $log.Items.RemoveAt(0) }
+  $log.EndUpdate()
+  if ($follow.Checked -and $log.Items.Count) { $log.EnsureVisible($log.Items.Count - 1) }
+  $status.Text = 'Since opened: ' + (($script:Counts.GetEnumerator() | Sort-Object Value -Descending | Select-Object -First 6 | ForEach-Object { "$($_.Key) $($_.Value)" }) -join ' | ') }
+
+function Update-Jobs {
+  $all = @(foreach ($jf in @($script:Settings.jobFolders)) { if ($jf -and (Test-Path -LiteralPath $jf)) { Get-ChildItem -LiteralPath $jf -Filter '*-progress.txt' -ErrorAction SilentlyContinue } }) | Sort-Object LastWriteTime -Descending
+  $jobs.BeginUpdate(); $jobs.Items.Clear(); $current = $null
+  foreach ($f in $all) {
+    $t = (Get-Content -LiteralPath $f.FullName -Raw -ErrorAction SilentlyContinue); if (-not $t) { continue }; $t = $t.Trim().TrimStart([char]0xFEFF)
+    $name = $f.BaseName -replace '-progress$', ''
+    $done = $t -match '^DONE'; $pct = $null
+    if ($t -match '(\d[\d,]*)\s*/\s*(\d[\d,]*)') { $a = [double]($Matches[1] -replace ',', ''); $b = [double]($Matches[2] -replace ',', ''); if ($b -gt 0) { $pct = [math]::Min(100, $a * 100 / $b) }
+      $k = $f.FullName; if (-not $script:Seen[$k] -or $script:Seen[$k].a -gt $a) { $script:Seen[$k] = @{ t = Get-Date; a = $a } }
+      $rate = 0; $el = ((Get-Date) - $script:Seen[$k].t).TotalSeconds; if ($el -gt 5 -and $a -gt $script:Seen[$k].a) { $rate = ($a - $script:Seen[$k].a) / $el } }
+    $age = (Get-Date) - $f.LastWriteTime
+    $state = if ($done) { 'done' } elseif ($age.TotalMinutes -gt 30) { 'idle' } else { 'running' }
+    $it = New-Object Windows.Forms.ListViewItem($name); [void]$it.SubItems.Add($(if ($done) { '100%' } elseif ($pct -ne $null) { '{0:N0}%' -f $pct } else { '...' }))
+    [void]$it.SubItems.Add($f.LastWriteTime.ToString('HH:mm:ss')); [void]$it.SubItems.Add($t)
+    $it.ForeColor = switch ($state) { 'done' { [Drawing.Color]::FromArgb(120, 210, 140) } 'idle' { $dim } default { $accent } }
+    [void]$jobs.Items.Add($it)
+    if (-not $current -and $state -eq 'running') { $current = @{ name = $name; text = $t; pct = $pct; rate = $rate; a = $(if ($pct -ne $null) { $a } else { 0 }); b = $(if ($pct -ne $null) { $b } else { 0 }) } }
+  }
+  $jobs.EndUpdate()
+  if ($current) {
+    $jobName.Text = $current.name; $jobText.Text = $current.text
+    if ($current.pct -ne $null) { $bar.Style = 'Continuous'; $bar.Value = [int]($current.pct * 10)
+      $eta = if ($current.rate -gt 0) { [TimeSpan]::FromSeconds(($current.b - $current.a) / $current.rate) } else { $null }
+      $jobEta.Text = ('{0:N1}%   {1:N0} of {2:N0}' -f $current.pct, $current.a, $current.b) + $(if ($eta) { '   about {0} left   ({1:N1} items/s)' -f $(if ($eta.TotalHours -ge 1) { '{0}h {1}m' -f [int][math]::Floor($eta.TotalHours), $eta.Minutes } else { '{0}m {1}s' -f $eta.Minutes, $eta.Seconds }), $current.rate } else { '' }) }
+    else { $bar.Style = 'Marquee'; $jobEta.Text = 'waiting / no item count' }
+  } else { $jobName.Text = 'No job running'; $bar.Style = 'Continuous'; $bar.Value = 0; $jobEta.Text = ''; $jobText.Text = 'Jobs appear here when a tool (Tools menu) or a script reports progress - see docs\JOB_PROTOCOL.md.' } }
+
+function Update-Drives { foreach ($d in $script:DriveBars.Keys) { $v = Get-Volume -DriveLetter $d -ErrorAction SilentlyContinue; if (-not $v) { continue }
+    $used = ($v.Size - $v.SizeRemaining) / $v.Size; $script:DriveBars[$d][0].Value = [int]($used * 1000)
+    $script:DriveBars[$d][1].Text = '{0} free of {1}' -f (Fmt-Bytes $v.SizeRemaining), (Fmt-Bytes $v.Size)
+    $script:DFree[$d] = @{ free = $v.SizeRemaining; size = $v.Size; label = $v.FileSystemLabel } } }
+
+
+# ---------- the prospector: a little wild-west miner with a sack of files ----------
+$script:ShowProspector = $true; $script:Riders = @()
+function Fill-Ell($g, [Drawing.Color]$c, [float]$x, [float]$y, [float]$w, [float]$h) { $b = New-Object Drawing.SolidBrush($c); $g.FillEllipse($b, $x, $y, $w, $h); $b.Dispose() }
+function Draw-Prospector($g, [float]$x, [float]$y, [float]$s, [int]$face, [double]$hop, [double]$ph) {
+  # local units: feet at (0,0), about 38 tall; +x is the way he walks
+  $st = $g.Save(); $g.TranslateTransform($x, $y); $g.ScaleTransform($face * $s, $s)
+  $air = [math]::Sin([math]::PI * $hop)                       # 0 on a ball, 1 at the top of the hop
+  $squash = if ($hop -lt 0.12 -or $hop -gt 0.92) { 0.86 } else { 1.0 }; $g.ScaleTransform((2 - $squash), $squash)
+  $g.RotateTransform([float](8 * $air))                       # leans forward in the air
+  $ink = New-Object Drawing.Pen([Drawing.Color]::FromArgb(40, 28, 20), 0.9)
+  # legs (tucked in the air, planted on landing) and boots
+  $kick = 3.5 * $air; $leg = New-Object Drawing.Pen([Drawing.Color]::FromArgb(70, 90, 140), 3.2); $leg.StartCap = 'Round'; $leg.EndCap = 'Round'
+  $g.DrawLine($leg, -1.5, -11, (-3.5 - $kick), (-1.5 - $kick)); $g.DrawLine($leg, 1.5, -11, (3.5 + $kick * 0.4), (-1.5 - $kick * 0.7)); $leg.Dispose()
+  Fill-Ell $g ([Drawing.Color]::FromArgb(50, 32, 22)) (-6.5 - $kick) (-3 - $kick) 5 3; Fill-Ell $g ([Drawing.Color]::FromArgb(50, 32, 22)) (2 + $kick * 0.4) (-3 - $kick * 0.7) 5.5 3
+  # files poking out of the sack (drawn first so the sack hides their bottoms); they jiggle with the sack's lag
+  $lag = 1.8 * [math]::Sin($ph * 9 + 1.2); $sx = -13; $sy = -33 + $lag
+  foreach ($fl in @(@(-5, -9, -18), @(-1, -11, 6), @(3, -8, 24))) {
+    $fs = $g.Save(); $g.TranslateTransform([float]($sx + $fl[0]), [float]($sy + $fl[1])); $g.RotateTransform([float]($fl[2] + 6 * [math]::Sin($ph * 7 + $fl[0])))
+    $pb = New-Object Drawing.SolidBrush([Drawing.Color]::FromArgb(250, 250, 245)); $g.FillRectangle($pb, -3, -4.5, 6, 9); $pb.Dispose()
+    $cb = New-Object Drawing.SolidBrush([Drawing.Color]::FromArgb(205, 210, 220)); $g.FillPolygon($cb, @((New-Object Drawing.PointF(1.2, -4.5)), (New-Object Drawing.PointF(3, -4.5)), (New-Object Drawing.PointF(3, -2.7)))); $cb.Dispose()
+    $lp = New-Object Drawing.Pen([Drawing.Color]::FromArgb(90, 150, 230), 0.8); $g.DrawLine($lp, -2, -1.5, 1.8, -1.5); $g.DrawLine($lp, -2, 0.3, 1.8, 0.3); $g.DrawLine($lp, -2, 2.1, 0.8, 2.1); $lp.Dispose()
+    $g.DrawRectangle($ink, -3, -4.5, 6, 9); $g.Restore($fs) }
+  # the sack over his back shoulder, with a patch
+  $sk = New-Object Drawing.Drawing2D.LinearGradientBrush((New-Object Drawing.RectangleF(($sx - 8), ($sy - 4), 17, 17)), [Drawing.Color]::FromArgb(222, 186, 120), [Drawing.Color]::FromArgb(170, 130, 70), 60)
+  $g.FillEllipse($sk, [float]($sx - 8), [float]($sy - 4), 17, 17); $sk.Dispose(); $g.DrawEllipse($ink, [float]($sx - 8), [float]($sy - 4), 17, 17)
+  $pt = New-Object Drawing.SolidBrush([Drawing.Color]::FromArgb(140, 100, 55)); $g.FillRectangle($pt, [float]($sx - 3), [float]($sy + 5), 5, 4); $pt.Dispose()
+  $tie = New-Object Drawing.Pen([Drawing.Color]::FromArgb(120, 85, 45), 1.6); $g.DrawLine($tie, [float]($sx - 3), [float]($sy - 3), [float]($sx + 4), [float]($sy - 2)); $tie.Dispose()
+  # body: red shirt, suspenders
+  $sh = New-Object Drawing.SolidBrush([Drawing.Color]::FromArgb(190, 55, 45)); $g.FillRectangle($sh, -5, -22, 10, 12); $sh.Dispose(); $g.DrawRectangle($ink, -5, -22, 10, 12)
+  $su = New-Object Drawing.Pen([Drawing.Color]::FromArgb(60, 45, 30), 1.2); $g.DrawLine($su, -2.5, -22, -2.5, -10); $g.DrawLine($su, 2.5, -22, 2.5, -10); $su.Dispose()
+  # arms: the back one grips the sack, the front one swings a tiny pickaxe
+  $arm = New-Object Drawing.Pen([Drawing.Color]::FromArgb(190, 55, 45), 2.6); $arm.StartCap = 'Round'; $arm.EndCap = 'Round'
+  $g.DrawLine($arm, -3, -20, [float]($sx + 5), [float]($sy - 1)); $sw = 3 * [math]::Sin($ph * 10); $hx = 7; $hy = -14 + $sw; $g.DrawLine($arm, 3, -20, $hx, [float]$hy); $arm.Dispose()
+  $hd = New-Object Drawing.Pen([Drawing.Color]::FromArgb(130, 90, 50), 1.5); $g.DrawLine($hd, $hx, [float]$hy, ($hx + 3), [float]($hy - 9)); $hd.Dispose()
+  $ax = New-Object Drawing.Pen([Drawing.Color]::FromArgb(160, 165, 175), 1.6); $g.DrawArc($ax, ($hx - 1), [float]($hy - 12), 8, 6, 200, 140); $ax.Dispose()
+  # head: face, big white beard, nose, eye
+  Fill-Ell $g ([Drawing.Color]::FromArgb(236, 196, 160)) -4.5 -30.5 9.5 9.5
+  $bd = New-Object Drawing.SolidBrush([Drawing.Color]::FromArgb(238, 238, 240)); $g.FillPie($bd, -4.5, -30.5, 11, 13, 0, 180); $g.FillEllipse($bd, -1, -22.5, 7, 5); $bd.Dispose()
+  Fill-Ell $g ([Drawing.Color]::FromArgb(215, 150, 120)) 3.6 -27.5 3.2 3; Fill-Ell $g ([Drawing.Color]::FromArgb(30, 25, 20)) 1.3 -28.5 1.6 1.8
+  # hat: wide brim, crown, band
+  $hb = New-Object Drawing.SolidBrush([Drawing.Color]::FromArgb(125, 82, 42)); $g.FillEllipse($hb, -9.5, -32.5, 19, 4.5); $g.FillPie($hb, -5.5, -40, 11, 16, 180, 180); $hb.Dispose()
+  $bn = New-Object Drawing.Pen([Drawing.Color]::FromArgb(55, 35, 18), 1.6); $g.DrawLine($bn, -5.2, -32.6, 5.2, -32.6); $bn.Dispose(); $g.DrawEllipse($ink, -9.5, -32.5, 19, 4.5)
+  $ink.Dispose(); $g.Restore($st) }
+function Draw-Rider($g, $rd, $sc) {
+  # balls sit at t = phase*spd + i/n; he moves twice as fast, so he lands on the next ball every 1/(n*spd) phase
+  $n = $rd.n; $spd = $rd.spd; $ph = $script:Phase + $rd.seed
+  $hop = ($ph * $spd * $n) % 1.0; $tLand = ($ph * $spd * 2) % 1.0; $t = $tLand + $hop / $n * 0
+  $pt = Bez $rd.p0 $rd.c1 $rd.c2 $rd.p3 $tLand; $ahead = Bez $rd.p0 $rd.c1 $rd.c2 $rd.p3 ([math]::Min(1.0, $tLand + 0.02))
+  $face = if ($ahead.X -ge $pt.X) { 1 } else { -1 }
+  $r = 4.5 * $sc; $air = [math]::Sin([math]::PI * $hop); $lift = 24 * $sc * $air
+  # fade in and out at the ends of the path so he doesn't pop
+  $edge = [math]::Min(1.0, [math]::Min($tLand, 1 - $tLand) * 12)
+  $shadow = New-Object Drawing.SolidBrush([Drawing.Color]::FromArgb([int](70 * $edge * (1 - 0.6 * $air)), 0, 0, 0)); $sw = (20 - 8 * $air) * $sc
+  $g.FillEllipse($shadow, [float]($pt.X - $sw / 2), [float]($pt.Y - $r * 0.4), [float]$sw, [float](3 * $sc)); $shadow.Dispose()
+  if ($edge -gt 0.25) { Draw-Prospector $g $pt.X ([float]($pt.Y - $r - $lift)) ([float](1.25 * $sc * [math]::Max(0.5, $edge))) $face $hop $ph } }
+# ---------- widget: flow map (drive icons + animated arrows) ----------
+$flow = New-Object Windows.Forms.Panel; $flow.BackColor = [Drawing.Color]::FromArgb(30, 32, 38); Set-DoubleBuffered $flow
+$script:Phase = 0.0
+# Arrangement presets: node centres as fractions of the map's width and height (the legend sits below y = 0.85)
+function Ring([double]$cx, [double]$cy, [double]$rx, [double]$ry, [double]$start, $keys) { $m = [ordered]@{}; $n = $keys.Count
+  for ($i = 0; $i -lt $n; $i++) { $a = ($start + 360 * $i / $n) * [math]::PI / 180; $m[$keys[$i]] = @(($cx + $rx * [math]::Cos($a)), ($cy + $ry * [math]::Sin($a))) }; $m }
+function Arc($keys) { $m = [ordered]@{}; $n = $keys.Count
+  for ($i = 0; $i -lt $n; $i++) { $a = [math]::PI * (1 - $i / ($n - 1)); $m[$keys[$i]] = @((0.5 + 0.4 * [math]::Cos($a)), (0.74 - 0.52 * [math]::Sin($a))) }; $m }
+# Nodes: SSDs, then hard drives, then the Backblaze cloud when it is installed. Presets are generated for any number of drives.
+$script:HasCloud = Test-Path 'C:\ProgramData\Backblaze\bzdata\bzreports'
+$script:Ssd = @($script:Letters | Where-Object { -not $script:DriveInfo[$_].isHdd }); $script:Hdd = @($script:Letters | Where-Object { $script:DriveInfo[$_].isHdd })
+$script:NodeKeys = @($script:Ssd) + @($script:Hdd) + @($(if ($script:HasCloud) { 'CLOUD' }))
+$script:Hub = if ($script:Hdd.Count) { $script:Hdd[0] } elseif ($script:Letters.Count) { $script:Letters[0] } else { 'CLOUD' }
+function Spread($n, $i, [double]$lo, [double]$hi) { if ($n -le 1) { ($lo + $hi) / 2 } else { $lo + ($hi - $lo) * $i / ($n - 1) } }
+function Build-Presets {
+  $k = $script:NodeKeys; $n = $k.Count; $P = [ordered]@{}
+  $g = [ordered]@{}; $cols = @(@($script:Ssd), @($script:Hdd)) | Where-Object { $_.Count }; $ci = 0; $x0 = 0.11
+  foreach ($col in $cols) { for ($i = 0; $i -lt $col.Count; $i++) { $g[$col[$i]] = @(($x0 + $(if ($ci -eq 1 -and $col.Count -gt 1 -and $i % 2) { 0.23 } else { 0 })), (Spread $col.Count $i 0.26 0.74)) }; $ci++; $x0 = 0.37 }
+  if ($script:HasCloud) { $g['CLOUD'] = @(0.86, 0.3) }; $P.Grid = $g
+  $ring = @($(if ($script:HasCloud) { 'CLOUD' })) + @($script:Hdd) + @([array]::Reverse(($r = @($script:Ssd))) ; $r) | Where-Object { $_ }
+  $P.Circle = Ring 0.5 0.47 0.36 0.33 -90 $ring
+  $l = [ordered]@{}; for ($i = 0; $i -lt $n; $i++) { $l[$k[$i]] = @((Spread $n $i 0.1 0.9), 0.47) }; $P.Line = $l
+  $st = [ordered]@{}; $st[$script:Hub] = @(0.5, 0.47); $others = @($k | Where-Object { $_ -ne $script:Hub })
+  for ($i = 0; $i -lt $others.Count; $i++) { $a = (-135 + 360 * $i / [math]::Max(1, $others.Count)) * [math]::PI / 180; $st[$others[$i]] = @((0.5 + 0.37 * [math]::Cos($a)), (0.47 + 0.3 * [math]::Sin($a))) }; $P.Star = $st
+  $t = [ordered]@{}; $rows = @(@(@($(if ($script:HasCloud) { 'CLOUD' })), 0.17), @(@($script:Hdd), 0.47), @(@($script:Ssd), 0.77))
+  foreach ($row in $rows) { $items = @($row[0] | Where-Object { $_ }); for ($i = 0; $i -lt $items.Count; $i++) { $t[$items[$i]] = @((Spread $items.Count $i 0.2 0.8), $row[1]) } }; $P.Tiers = $t
+  $z = [ordered]@{}; for ($i = 0; $i -lt $n; $i++) { $z[$k[$i]] = @((Spread $n $i 0.1 0.9), $(if ($i % 2) { 0.74 } else { 0.22 })) }; $P.Zigzag = $z
+  $P.Arc = if ($n -ge 2) { Arc $k } else { $l }
+  $P }
+$script:Presets = Build-Presets
+$script:PresetTips = @{ Grid = 'SSDs, then hard drives, then the cloud'; Circle = 'Everything around a ring'; Line = 'One row, fastest to slowest storage'
+  Star = 'The main hard drive in the middle'; Tiers = 'Cloud on top, hard drives, then SSDs'; Zigzag = 'Alternating up and down'; Arc = 'A rainbow arc, left to right' }
+$script:PresetFile = Join-Path $script:AppHome 'flowpreset.txt'
+$script:Preset = 'Grid'; if (Test-Path $script:PresetFile) { $t = (Get-Content $script:PresetFile -Raw).Trim(); if ($script:Presets.Contains($t)) { $script:Preset = $t } }
+$script:NodePos = [ordered]@{}; foreach ($k in $script:Presets[$script:Preset].Keys) { $script:NodePos[$k] = @($script:Presets[$script:Preset][$k]) }# Largest node scale at which no two nodes overlap and every node stays inside the map
+function Fit-Scale($W, $H) { $bw = 162; $bh = 128; $sc = 1.3; $keys = @($script:NodePos.Keys)
+  for ($i = 0; $i -lt $keys.Count; $i++) { $a = $script:NodePos[$keys[$i]]
+    $sc = [math]::Min($sc, [math]::Min(($a[0] * $W - 6) * 2 / $bw, ((1 - $a[0]) * $W - 6) * 2 / $bw)); $sc = [math]::Min($sc, [math]::Min(($a[1] * $H - 6) * 2 / $bh, ((0.9 - $a[1]) * $H) * 2 / $bh))
+    for ($j = $i + 1; $j -lt $keys.Count; $j++) { $b = $script:NodePos[$keys[$j]]
+      $sc = [math]::Min($sc, [math]::Max([math]::Abs($a[0] - $b[0]) * $W / $bw, [math]::Abs($a[1] - $b[1]) * $H / $bh)) } }
+  [math]::Max(0.45, $sc) }
+function Set-Preset([string]$name) { $script:Preset = $name; try { Set-Content $script:PresetFile $name -Encoding UTF8 } catch {}; foreach ($b in $script:PresetButtons) { $b.Invalidate() } }
+function Round-Rect([float]$x, [float]$y, [float]$w, [float]$h, [float]$r) {
+  $p = New-Object Drawing.Drawing2D.GraphicsPath; $d = 2 * $r
+  $p.AddArc($x, $y, $d, $d, 180, 90); $p.AddArc($x + $w - $d, $y, $d, $d, 270, 90); $p.AddArc($x + $w - $d, $y + $h - $d, $d, $d, 0, 90); $p.AddArc($x, $y + $h - $d, $d, $d, 90, 90); $p.CloseFigure(); $p }
+function Bez([Drawing.PointF]$a, [Drawing.PointF]$c1, [Drawing.PointF]$c2, [Drawing.PointF]$b, [double]$t) { $u = 1 - $t
+  New-Object Drawing.PointF(($u*$u*$u*$a.X + 3*$u*$u*$t*$c1.X + 3*$u*$t*$t*$c2.X + $t*$t*$t*$b.X), ($u*$u*$u*$a.Y + 3*$u*$u*$t*$c1.Y + 3*$u*$t*$t*$c2.Y + $t*$t*$t*$b.Y)) }
+function Node-Center($k, $W, $H) { $p = $script:NodePos[$k]; New-Object Drawing.PointF(($p[0] * $W), ($p[1] * $H)) }
+# Cloud silhouette: left puff, big top puff, right puff and a rounded base; $pad grows it (for the red outline)
+function Cloud-Region([float]$cx, [float]$cy, [float]$cw, [float]$ch, [float]$pad) {
+  $r = $null
+  foreach ($e in @(@(0.0, 0.40, 0.40, 0.55), @(0.20, 0.0, 0.54, 0.86), @(0.58, 0.28, 0.42, 0.64))) {
+    $p = New-Object Drawing.Drawing2D.GraphicsPath; $p.AddEllipse(($cx + $cw * $e[0] - $pad), ($cy + $ch * $e[1] - $pad), ($cw * $e[2] + 2 * $pad), ($ch * $e[3] + 2 * $pad))
+    if ($r) { $r.Union($p) } else { $r = New-Object Drawing.Region($p) }; $p.Dispose() }
+  $base = Round-Rect ($cx + $cw * 0.1 - $pad) ($cy + $ch * 0.55 - $pad) ($cw * 0.82 + 2 * $pad) ($ch * 0.40 + 2 * $pad) ($ch * 0.18 + $pad); $r.Union($base); $base.Dispose(); $r }
+$script:BzLogo = $null; $lp = Join-Path $env:ProgramFiles 'Backblaze\bzlogo.ico'   # read from the user's own Backblaze install; never shipped
+if (Test-Path $lp) { try { $ic = New-Object Drawing.Icon($lp, 128, 128); $script:BzLogo = $ic.ToBitmap(); $ic.Dispose() } catch {} }
+function Get-Flows {
+  $now = Get-Date; $list = @()
+  foreach ($k in @($script:Flows.Keys)) { $f = $script:Flows[$k]; if (($now - $f.t).TotalSeconds -gt 6) { $script:Flows.Remove($k) } else { $list += $f } }
+  # File History: its catalog was written in the last 10 minutes and its backup drive is busy writing
+  $fh = $script:Fh
+  if ($fh -and $fh.enabled -and $fh.targetLetter -and $fh.lastActivity -and ((Get-Date) - $fh.lastActivity).TotalMinutes -lt 10 -and $script:DStat[$fh.targetLetter] -and $script:DStat[$fh.targetLetter].wr -gt 1MB) {
+    $src = @($fh.sourceLetters | Where-Object { $_ -ne $fh.targetLetter -and $script:NodePos.Contains($_) } | Sort-Object { if ($script:DStat[$_]) { -$script:DStat[$_].rd } else { 0 } }) | Select-Object -First 1
+    if ($src -and $script:NodePos.Contains($fh.targetLetter)) { $list += @{ from = $src; to = $fh.targetLetter; label = 'File History  {0}/s' -f (Fmt-Bytes $script:DStat[$fh.targetLetter].wr); color = [Drawing.Color]::FromArgb(200, 160, 255); speed = 0.35 } } }
+  # Backblaze: from the drive its current file is on
+  if ($script:Bz -and $script:Bz.state -eq 'transmitting' -and $script:Bz.drive -and $script:NodePos.Contains($script:Bz.drive) -and $script:NodePos.Contains('CLOUD')) { $list += @{ from = $script:Bz.drive; to = 'CLOUD'; label = 'Backblaze  {0:N0} Mbit/s' -f ($script:NetUp * 8 / 1e6); color = [Drawing.Color]::FromArgb(255, 170, 70); speed = [math]::Min(0.9, 0.2 + $script:NetUp * 8 / 1e6 / 150) } }
+  $list }
+$flow.Add_Paint({ param($s, $e)
+  $g = $e.Graphics; $g.SmoothingMode = 'AntiAlias'; $g.TextRenderingHint = 'ClearTypeGridFit'
+  $W = [float]$s.ClientSize.Width; $H = [float]$s.ClientSize.Height; if ($W -lt 200 -or $H -lt 150) { return }
+  $sc = Fit-Scale $W $H; $nw = 150 * $sc; $nh = 118 * $sc
+  $white = New-Object Drawing.SolidBrush($fg); $dimB = New-Object Drawing.SolidBrush($dim)
+  $fSmall = New-Object Drawing.Font('Segoe UI', [float](8.5 * $sc)); $fBig = New-Object Drawing.Font('Segoe UI Semibold', [float](13 * $sc)); $fLab = New-Object Drawing.Font('Segoe UI Semibold', [float](9 * $sc))
+  # ---- arrows (behind nodes) ----
+  $script:Riders = @()
+  $flows = @(Get-Flows); $seen = @{}
+  foreach ($f in $flows) {
+    $a = Node-Center $f.from $W $H; $b = Node-Center $f.to $W $H; $key = "$($f.from)>$($f.to)"; if ($seen[$key]) { continue }; $seen[$key] = 1
+    $dx = $b.X - $a.X; $dy = $b.Y - $a.Y; $len = [math]::Sqrt($dx * $dx + $dy * $dy); if ($len -lt 1) { continue }
+    $nx = -$dy / $len; $ny = $dx / $len; $bend = 0.18 * $len
+    # arc wider around any node sitting on the straight path (e.g. Line: D: to the cloud passes F:)
+    foreach ($ok in $script:NodePos.Keys) { if ($ok -eq $f.from -or $ok -eq $f.to) { continue }; $oc = Node-Center $ok $W $H
+      for ($tt = 0.25; $tt -le 0.75; $tt += 0.25) { if ([math]::Abs($a.X + $dx * $tt - $oc.X) -lt $nw * 0.6 -and [math]::Abs($a.Y + $dy * $tt - $oc.Y) -lt $nh * 0.6) { $bend = [math]::Max($bend, 0.42 * $len) } } }
+    if ($bend -gt 0.2 * $len -and $ny -gt 0) { $nx = -$nx; $ny = -$ny }
+    # start/end at the node edges
+    $ux = $dx / $len; $uy = $dy / $len; $ea = [math]::Min($nw, $nh) * 0.62
+    $p0 = New-Object Drawing.PointF(($a.X + $ux * $ea), ($a.Y + $uy * $ea)); $p3 = New-Object Drawing.PointF(($b.X - $ux * $ea), ($b.Y - $uy * $ea))
+    $c1 = New-Object Drawing.PointF(($p0.X + $dx * 0.3 + $nx * $bend), ($p0.Y + $dy * 0.3 + $ny * $bend)); $c2 = New-Object Drawing.PointF(($p3.X - $dx * 0.3 + $nx * $bend), ($p3.Y - $dy * 0.3 + $ny * $bend))
+    $col = $f.color
+    $glow = New-Object Drawing.Pen([Drawing.Color]::FromArgb(40, $col), [float](10 * $sc)); $g.DrawBezier($glow, $p0, $c1, $c2, $p3); $glow.Dispose()
+    $line = New-Object Drawing.Pen([Drawing.Color]::FromArgb(150, $col), [float](2 * $sc)); $line.DashStyle = 'Dash'; $line.DashOffset = [float](-$script:Phase * 30 * $(if ($f.speed) { $f.speed * 2 } else { 1 })); $g.DrawBezier($line, $p0, $c1, $c2, $p3); $line.Dispose()
+    # moving packets
+    $spd = if ($f.speed) { $f.speed } else { 0.5 }; $n = 5
+    for ($i = 0; $i -lt $n; $i++) { $t = (($script:Phase * $spd) + $i / $n) % 1.0; $pt = Bez $p0 $c1 $c2 $p3 $t; $r = 4.5 * $sc
+      $gb = New-Object Drawing.SolidBrush([Drawing.Color]::FromArgb(60, $col)); $g.FillEllipse($gb, $pt.X - 2 * $r, $pt.Y - 2 * $r, 4 * $r, 4 * $r); $gb.Dispose()
+      $cb = New-Object Drawing.SolidBrush($col); $g.FillEllipse($cb, $pt.X - $r, $pt.Y - $r, 2 * $r, 2 * $r); $cb.Dispose() }
+    $script:Riders += @{ p0 = $p0; c1 = $c1; c2 = $c2; p3 = $p3; spd = $spd; n = $n; seed = $script:Riders.Count / ($n * $spd) }
+    # arrowhead
+    $q = Bez $p0 $c1 $c2 $p3 0.97; $hx = $p3.X - $q.X; $hy = $p3.Y - $q.Y; $hl = [math]::Sqrt($hx * $hx + $hy * $hy); if ($hl -gt 0) { $hx /= $hl; $hy /= $hl }
+    $s1 = 11 * $sc; $tri = @((New-Object Drawing.PointF($p3.X, $p3.Y)), (New-Object Drawing.PointF(($p3.X - $hx * $s1 - $hy * $s1 * 0.6), ($p3.Y - $hy * $s1 + $hx * $s1 * 0.6))), (New-Object Drawing.PointF(($p3.X - $hx * $s1 + $hy * $s1 * 0.6), ($p3.Y - $hy * $s1 - $hx * $s1 * 0.6))))
+    $ab = New-Object Drawing.SolidBrush($col); $g.FillPolygon($ab, $tri); $ab.Dispose()
+    # label at the curve's middle
+    $m = Bez $p0 $c1 $c2 $p3 0.5; $txt = $f.label; $sz = $g.MeasureString($txt, $fSmall); if ($len -lt 170) { $off = $sz.Width / 2 + 16 * $sc; $m = New-Object Drawing.PointF(($m.X + [math]::Abs($nx) * $off), ($m.Y + [math]::Abs($ny) * $off)) }
+    $lp = Round-Rect ($m.X - $sz.Width / 2 - 6) ($m.Y - $sz.Height / 2 - 2) ($sz.Width + 12) ($sz.Height + 4) (8 * $sc)
+    $lb = New-Object Drawing.SolidBrush([Drawing.Color]::FromArgb(220, 24, 25, 28)); $g.FillPath($lb, $lp); $lb.Dispose()
+    $lpen = New-Object Drawing.Pen([Drawing.Color]::FromArgb(160, $col), 1); $g.DrawPath($lpen, $lp); $lpen.Dispose(); $lp.Dispose()
+    $tb2 = New-Object Drawing.SolidBrush($col); $g.DrawString($txt, $fSmall, $tb2, $m.X - $sz.Width / 2, $m.Y - $sz.Height / 2); $tb2.Dispose() }
+  # ---- drive nodes ----
+  foreach ($k in @($script:NodePos.Keys | Where-Object { $_ -ne 'CLOUD' })) {
+    $c = Node-Center $k $W $H; $x = $c.X - $nw / 2; $y = $c.Y - $nh / 2; $st = $script:DStat[$k]; $fr = $script:DFree[$k]
+    $busy = if ($st) { $st.busy } else { 0 }; $di = $script:DriveInfo[$k]; $kind = if ($di) { $di.kind } else { '' }
+    $isHdd = [bool]($di -and $di.isHdd); $base = if ($isHdd) { [Drawing.Color]::FromArgb(70, 120, 200) } else { [Drawing.Color]::FromArgb(60, 180, 160) }
+    # glow when busy
+    if ($busy -gt 5) { $ga = [int][math]::Min(120, $busy * 1.2 * (0.75 + 0.25 * [math]::Sin($script:Phase * 6))); $gp = Round-Rect ($x - 6) ($y - 6) ($nw + 12) ($nh + 12) (16 * $sc)
+      $gbr = New-Object Drawing.SolidBrush([Drawing.Color]::FromArgb($ga, $base)); $g.FillPath($gbr, $gp); $gbr.Dispose(); $gp.Dispose() }
+    $card = Round-Rect $x $y $nw $nh (12 * $sc)
+    $lg = New-Object Drawing.Drawing2D.LinearGradientBrush((New-Object Drawing.RectangleF($x, $y, $nw, $nh)), [Drawing.Color]::FromArgb(64, 68, 78), [Drawing.Color]::FromArgb(38, 40, 46), 90); $g.FillPath($lg, $card); $lg.Dispose()
+    $bp = New-Object Drawing.Pen([Drawing.Color]::FromArgb(140, $base), [float](1.5 * $sc)); $g.DrawPath($bp, $card); $bp.Dispose(); $card.Dispose()
+    # icon: HDD = platter, SSD/NVMe = chip
+    $ix = $x + 12 * $sc; $iy = $y + 12 * $sc; $is = 34 * $sc
+    if ($isHdd) { $pb = New-Object Drawing.Drawing2D.LinearGradientBrush((New-Object Drawing.RectangleF($ix, $iy, $is, $is)), [Drawing.Color]::FromArgb(200, 205, 215), [Drawing.Color]::FromArgb(110, 115, 125), 45)
+      $g.FillEllipse($pb, $ix, $iy, $is, $is); $pb.Dispose(); $hub = New-Object Drawing.SolidBrush([Drawing.Color]::FromArgb(60, 62, 70)); $g.FillEllipse($hub, $ix + $is * 0.38, $iy + $is * 0.38, $is * 0.24, $is * 0.24); $hub.Dispose()
+      $ang = $script:Phase * (1 + $busy / 10); $arm = New-Object Drawing.Pen([Drawing.Color]::FromArgb(230, $base), [float](2.2 * $sc)); $cx = $ix + $is / 2; $cy = $iy + $is / 2
+      $g.DrawLine($arm, $cx, $cy, [float]($cx + [math]::Cos($ang) * $is * 0.45), [float]($cy + [math]::Sin($ang) * $is * 0.45)); $arm.Dispose() }
+    else { $chip = Round-Rect ($ix + $is * 0.12) ($iy + $is * 0.12) ($is * 0.76) ($is * 0.76) (4 * $sc); $cb = New-Object Drawing.SolidBrush([Drawing.Color]::FromArgb(25, 27, 32)); $g.FillPath($cb, $chip); $cb.Dispose()
+      $cp = New-Object Drawing.Pen($base, [float](1.5 * $sc)); $g.DrawPath($cp, $chip); $chip.Dispose()
+      for ($i = 0; $i -lt 4; $i++) { $o = $is * (0.22 + 0.19 * $i); $g.DrawLine($cp, $ix + $o, $iy, $ix + $o, $iy + $is * 0.12); $g.DrawLine($cp, $ix + $o, $iy + $is * 0.88, $ix + $o, $iy + $is); $g.DrawLine($cp, $ix, $iy + $o, $ix + $is * 0.12, $iy + $o); $g.DrawLine($cp, $ix + $is * 0.88, $iy + $o, $ix + $is, $iy + $o) }
+      $cp.Dispose() }
+    # activity LED
+    $led = if ($busy -gt 5) { [Drawing.Color]::FromArgb(255, [int](120 + $busy), 90) } else { [Drawing.Color]::FromArgb(70, 75, 80) }; $lbr = New-Object Drawing.SolidBrush($led); $g.FillEllipse($lbr, $x + $nw - 18 * $sc, $y + 10 * $sc, 8 * $sc, 8 * $sc); $lbr.Dispose()
+    # deleting pulse
+    if ($script:DelPulse[$k] -and ((Get-Date) - $script:DelPulse[$k]).TotalSeconds -lt 4) { $dp = New-Object Drawing.Pen([Drawing.Color]::FromArgb(200, 255, 110, 110), [float](2 * $sc)); $rr = 6 * $sc + ($script:Phase * 40 % 30) * $sc
+      $g.DrawEllipse($dp, $c.X - $nw / 2 - $rr / 2, $c.Y - $nh / 2 - $rr / 2, $rr, $rr); $dp.Dispose(); $g.DrawString('deleting', $fSmall, (New-Object Drawing.SolidBrush([Drawing.Color]::FromArgb(255, 140, 140))), $x + $nw - 62 * $sc, $y + $nh - 18 * $sc) }
+    # text
+    $g.DrawString("${k}:", $fBig, $white, $ix + $is + 8 * $sc, $iy - 2 * $sc)
+    $g.DrawString($kind, $fSmall, $dimB, $ix + $is + 8 * $sc, $iy + 20 * $sc)
+    if ($fr) { $by = $y + 56 * $sc; $bw = $nw - 24 * $sc; $used = 1 - $fr.free / $fr.size
+      $tr = Round-Rect ($x + 12 * $sc) $by $bw (7 * $sc) (3 * $sc); $tbr = New-Object Drawing.SolidBrush([Drawing.Color]::FromArgb(25, 27, 32)); $g.FillPath($tbr, $tr); $tbr.Dispose(); $tr.Dispose()
+      $fillc = if ($used -gt 0.9) { [Drawing.Color]::FromArgb(255, 110, 110) } elseif ($used -gt 0.75) { [Drawing.Color]::FromArgb(255, 180, 90) } else { $base }
+      if ($used -gt 0.02) { $fp = Round-Rect ($x + 12 * $sc) $by ([math]::Max(6, $bw * $used)) (7 * $sc) (3 * $sc); $fb = New-Object Drawing.SolidBrush($fillc); $g.FillPath($fb, $fp); $fb.Dispose(); $fp.Dispose() }
+      $g.DrawString(('{0} free' -f (Fmt-Bytes $fr.free)), $fSmall, $dimB, $x + 10 * $sc, $by + 9 * $sc) }
+    if ($st) { $g.DrawString(('R {0}/s  W {1}/s' -f (Fmt-Bytes $st.rd), (Fmt-Bytes $st.wr)), $fSmall, $white, $x + 10 * $sc, $y + $nh - 22 * $sc) } }
+  # ---- Backblaze node: white cloud with a red outline and Backblaze's flame (from its installed bzlogo.ico) ----
+  if ($script:NodePos.Contains('CLOUD')) {
+  $c = Node-Center 'CLOUD' $W $H; $cw = 160 * $sc; $ch = 100 * $sc; $cx = $c.X - $cw / 2; $cy = $c.Y - $ch / 2 - 10 * $sc
+  $bzRed = [Drawing.Color]::FromArgb(226, 30, 42)
+  $active = $script:Bz -and $script:Bz.state -eq 'transmitting'
+  if ($active) { $glowA = [int](45 + 35 * [math]::Sin($script:Phase * 5)); $gpth = New-Object Drawing.Drawing2D.GraphicsPath; $gpth.AddEllipse($cx - 24 * $sc, $cy - 20 * $sc, $cw + 48 * $sc, $ch + 40 * $sc)
+    $pgb = New-Object Drawing.Drawing2D.PathGradientBrush($gpth); $pgb.CenterColor = [Drawing.Color]::FromArgb($glowA, $bzRed); $pgb.SurroundColors = @([Drawing.Color]::FromArgb(0, $bzRed)); $g.FillPath($pgb, $gpth); $pgb.Dispose(); $gpth.Dispose() }
+  $outer = Cloud-Region $cx $cy $cw $ch (2.8 * $sc); $rb = New-Object Drawing.SolidBrush($bzRed); $g.FillRegion($rb, $outer); $rb.Dispose(); $outer.Dispose()
+  $inner = Cloud-Region $cx $cy $cw $ch 0
+  $wb = New-Object Drawing.Drawing2D.LinearGradientBrush((New-Object Drawing.RectangleF($cx, $cy, $cw, $ch)), [Drawing.Color]::White, [Drawing.Color]::FromArgb(232, 234, 240), 90); $g.FillRegion($wb, $inner); $wb.Dispose(); $inner.Dispose()
+  if ($script:BzLogo) { $ls = $ch * 0.56; $g.InterpolationMode = 'HighQualityBicubic'; $g.DrawImage($script:BzLogo, [float]($cx + $cw * 0.49 - $ls / 2), [float]($cy + $ch * 0.52 - $ls / 2), [float]$ls, [float]$ls) }
+  $t1 = if ($script:Bz) { 'Backblaze  {0:N1}%' -f $script:Bz.pct } else { 'Backblaze' }; $s1z = $g.MeasureString($t1, $fLab); $g.DrawString($t1, $fLab, $white, $c.X - $s1z.Width / 2, $cy + $ch + 6 * $sc)
+  if ($script:Bz) { $t3 = '{0} left' -f (Fmt-Bytes $script:Bz.left); $s3z = $g.MeasureString($t3, $fSmall); $g.DrawString($t3, $fSmall, $dimB, $c.X - $s3z.Width / 2, $cy + $ch + 6 * $sc + $s1z.Height) } }
+  # ---- prospectors: one rides each active flow, hopping from ball to ball ----
+  if ($script:ShowProspector) { foreach ($rd in $script:Riders) { Draw-Rider $g $rd $sc } }
+  # legend
+  $ly = $H - 18; $lx = 8.0
+  foreach ($it in @(@('moving', [Drawing.Color]::FromArgb(90, 170, 255)), @('copying', [Drawing.Color]::FromArgb(120, 210, 140)), @('File History', [Drawing.Color]::FromArgb(200, 160, 255)), @('Backblaze upload', [Drawing.Color]::FromArgb(255, 170, 70)))) {
+    $lb3 = New-Object Drawing.SolidBrush($it[1]); $g.FillEllipse($lb3, $lx, $ly + 4, 8, 8); $lb3.Dispose(); $g.DrawString($it[0], $font, $dimB, $lx + 11, $ly); $lx += $g.MeasureString($it[0], $font).Width + 26 }
+  $white.Dispose(); $dimB.Dispose(); $fSmall.Dispose(); $fBig.Dispose(); $fLab.Dispose() })
+$flow.Add_Resize({ $flow.Invalidate() })
+# preset buttons below the map: each shows a mini picture of its arrangement
+$flowHost = New-Object Windows.Forms.Panel; $flowHost.BackColor = $flow.BackColor
+$presetBar = New-Object Windows.Forms.FlowLayoutPanel; $presetBar.Dock = 'Bottom'; $presetBar.Height = 54; $presetBar.BackColor = [Drawing.Color]::FromArgb(36, 38, 44); $presetBar.Padding = '4,4,4,0'; $presetBar.WrapContents = $false; $presetBar.AutoScroll = $true
+$presetTip = New-Object Windows.Forms.ToolTip
+$script:PresetButtons = @()
+$script:MiniColors = @{ CLOUD = [Drawing.Color]::FromArgb(226, 30, 42) }; foreach ($l in $script:Letters) { $script:MiniColors[$l] = $(if ($script:DriveInfo[$l].isHdd) { [Drawing.Color]::FromArgb(70, 120, 200) } else { [Drawing.Color]::FromArgb(60, 180, 160) }) }
+foreach ($name in $script:Presets.Keys) {
+  $pb = New-Object Windows.Forms.Label; $pb.Size = New-Object Drawing.Size(74, 46); $pb.Margin = '2,0,2,0'; $pb.Tag = $name; $pb.Cursor = [Windows.Forms.Cursors]::Hand; Set-DoubleBuffered $pb
+  $presetTip.SetToolTip($pb, "$name - $($script:PresetTips[$name])")
+  $pb.Add_MouseEnter({ param($s) $script:HotPreset = $s.Tag; $s.Invalidate() }); $pb.Add_MouseLeave({ param($s) $script:HotPreset = $null; $s.Invalidate() })
+  $pb.Add_Click({ param($s) Set-Preset $s.Tag })
+  $pb.Add_Paint({ param($s, $e)
+    $g = $e.Graphics; $g.SmoothingMode = 'AntiAlias'; $name = $s.Tag; $sel = ($name -eq $script:Preset); $hot = ($name -eq $script:HotPreset)
+    $r = Round-Rect 1 1 ($s.Width - 3) ($s.Height - 3) 7
+    $bgc = if ($sel) { [Drawing.Color]::FromArgb(40, 70, 115) } elseif ($hot) { [Drawing.Color]::FromArgb(56, 60, 68) } else { [Drawing.Color]::FromArgb(44, 46, 52) }
+    $bb = New-Object Drawing.SolidBrush($bgc); $g.FillPath($bb, $r); $bb.Dispose()
+    $pen = New-Object Drawing.Pen($(if ($sel) { $accent } else { [Drawing.Color]::FromArgb(70, 72, 78) }), $(if ($sel) { 1.6 } else { 1 })); $g.DrawPath($pen, $r); $pen.Dispose(); $r.Dispose()
+    # mini map: the two backup paths, then the five nodes
+    $p = $script:Presets[$name]; $mx = 10; $my = 4; $mw = $s.Width - 20; $mh = 22
+    $pt = { param($k) New-Object Drawing.PointF(($mx + $p[$k][0] * $mw), ($my + $p[$k][1] / 0.9 * $mh)) }
+    $mh2 = @($p.Keys | Where-Object { $_ -ne $script:Hub -and $_ -ne 'CLOUD' }) | Select-Object -First 1   # preview: the hub's two typical backup paths
+    if ($p.Contains('CLOUD') -and $p.Contains($script:Hub)) { $lp = New-Object Drawing.Pen([Drawing.Color]::FromArgb(150, 255, 170, 70), 1.2); $g.DrawLine($lp, (& $pt $script:Hub), (& $pt 'CLOUD')); $lp.Dispose() }
+    if ($mh2 -and $p.Contains($script:Hub)) { $lp = New-Object Drawing.Pen([Drawing.Color]::FromArgb(150, 200, 160, 255), 1.2); $g.DrawLine($lp, (& $pt $script:Hub), (& $pt $mh2)); $lp.Dispose() }
+    foreach ($k in $p.Keys) { $c = & $pt $k; $rad = if ($k -eq 'CLOUD') { 3.6 } else { 2.8 }; $nb = New-Object Drawing.SolidBrush($script:MiniColors[$k]); $g.FillEllipse($nb, $c.X - $rad, $c.Y - $rad, 2 * $rad, 2 * $rad); $nb.Dispose() }
+    $tb = New-Object Drawing.SolidBrush($(if ($sel) { $fg } else { $dim })); $sf = New-Object Drawing.StringFormat; $sf.Alignment = 'Center'
+    $g.DrawString($name, $font, $tb, (New-Object Drawing.RectangleF(0, 27, $s.Width, 18)), $sf); $tb.Dispose(); $sf.Dispose() })
+  $presetBar.Controls.Add($pb); $script:PresetButtons += $pb }
+$flowHost.Controls.Add($presetBar); $flow.Dock = 'Fill'; $flowHost.Controls.Add($flow); $flow.BringToFront()
+[void](New-Widget 'flow' 'Flow map' $flowHost)
+$anim = New-Object Windows.Forms.Timer; $anim.Interval = 50
+$anim.Add_Tick({ $script:Phase += 0.05
+  # glide nodes toward the chosen preset (eases out over about half a second)
+  $tgt = $script:Presets[$script:Preset]; foreach ($k in $tgt.Keys) { $c = $script:NodePos[$k]; $t = $tgt[$k]
+    $c[0] += ($t[0] - $c[0]) * 0.2; $c[1] += ($t[1] - $c[1]) * 0.2; if ([math]::Abs($t[0] - $c[0]) -lt 0.0005) { $c[0] = $t[0] }; if ([math]::Abs($t[1] - $c[1]) -lt 0.0005) { $c[1] = $t[1] } }
+  if ($flow.Visible) { $flow.Invalidate() } })
+
+# ---------- menu bar: File, View, Widgets, Help ----------
+Add-Type -ReferencedAssemblies System.Windows.Forms, System.Drawing -TypeDefinition @'
+using System.Drawing; using System.Windows.Forms;
+public class OmDarkColors : ProfessionalColorTable {
+  static Color Bar = Color.FromArgb(43, 44, 48), Drop = Color.FromArgb(36, 37, 41), Hot = Color.FromArgb(40, 90, 150), Edge = Color.FromArgb(70, 72, 78);
+  public override Color MenuStripGradientBegin { get { return Bar; } } public override Color MenuStripGradientEnd { get { return Bar; } }
+  public override Color ToolStripDropDownBackground { get { return Drop; } } public override Color MenuBorder { get { return Edge; } }
+  public override Color ImageMarginGradientBegin { get { return Drop; } } public override Color ImageMarginGradientMiddle { get { return Drop; } } public override Color ImageMarginGradientEnd { get { return Drop; } }
+  public override Color MenuItemSelected { get { return Hot; } } public override Color MenuItemBorder { get { return Hot; } }
+  public override Color MenuItemSelectedGradientBegin { get { return Hot; } } public override Color MenuItemSelectedGradientEnd { get { return Hot; } }
+  public override Color MenuItemPressedGradientBegin { get { return Drop; } } public override Color MenuItemPressedGradientMiddle { get { return Drop; } } public override Color MenuItemPressedGradientEnd { get { return Drop; } }
+  public override Color SeparatorDark { get { return Edge; } } public override Color SeparatorLight { get { return Drop; } }
+  public override Color CheckBackground { get { return Color.FromArgb(60, 110, 170); } } public override Color CheckSelectedBackground { get { return Color.FromArgb(70, 125, 190); } } public override Color CheckPressedBackground { get { return Color.FromArgb(70, 125, 190); } }
+}
+'@
+$menu = New-Object Windows.Forms.MenuStrip; $menu.BackColor = $panel; $menu.ForeColor = $fg; $menu.Font = $font
+$menu.Renderer = New-Object Windows.Forms.ToolStripProfessionalRenderer((New-Object OmDarkColors))
+function New-Item2($parent, [string]$text, [scriptblock]$onClick, [string]$keys) {
+  $i = New-Object Windows.Forms.ToolStripMenuItem($text); $i.ForeColor = $fg
+  if ($keys) { $i.ShortcutKeys = [Windows.Forms.Keys]$keys; if ($keys -eq 'F1') { $i.ShortcutKeyDisplayString = 'F1' } }
+  if ($onClick) { $i.Add_Click($onClick) }; [void]$parent.DropDownItems.Add($i); $i }
+function Add-Sep($parent) { [void]$parent.DropDownItems.Add((New-Object Windows.Forms.ToolStripSeparator)) }
+function New-Top([string]$text) { $t = New-Object Windows.Forms.ToolStripMenuItem($text); $t.ForeColor = $fg; [void]$menu.Items.Add($t); $t.DropDown.BackColor = [Drawing.Color]::FromArgb(36, 37, 41); $t }
+function Save-Dialog([string]$filter, [string]$name) { $d = New-Object Windows.Forms.SaveFileDialog; $d.Filter = $filter; $d.FileName = $name; $d.InitialDirectory = $script:Root; if ($d.ShowDialog($form) -eq 'OK') { $d.FileName } }
+function Show-Info([string]$title, [string]$text) { [void][Windows.Forms.MessageBox]::Show($form, $text, $title, 'OK', 'Information') }
+
+# --- File ---
+$mFile = New-Top '&File'
+[void](New-Item2 $mFile '&Open organizer folder' { Start-Process explorer.exe $script:Root } 'Control, O')
+[void](New-Item2 $mFile 'Open &summary report' { $p = Join-Path $script:Root 'SUMMARY.md'; if (Test-Path $p) { Start-Process notepad.exe "`"$p`"" } })
+[void](New-Item2 $mFile 'Open selected in &Explorer' { $open.PerformClick() } 'Control, E')
+Add-Sep $mFile
+[void](New-Item2 $mFile 'E&xport live log...' {
+    $p = Save-Dialog 'Tab-separated (*.tsv)|*.tsv|Text (*.txt)|*.txt' ('file-operations-{0:yyyy-MM-dd-HHmm}.tsv' -f (Get-Date)); if (-not $p) { return }
+    $cols = @($log.Columns | ForEach-Object { $_.Text }) -join "`t"
+    $rows = foreach ($it in $log.Items) { @($it.SubItems | ForEach-Object { $_.Text }) -join "`t" }
+    Set-Content $p (@($cols) + @($rows)) -Encoding UTF8; $status.Text = "Exported $($log.Items.Count) rows to $p" } 'Control, S')
+[void](New-Item2 $mFile 'Save &picture of window...' {
+    $p = Save-Dialog 'PNG image (*.png)|*.png' ('organizer-monitor-{0:yyyy-MM-dd-HHmm}.png' -f (Get-Date)); if (-not $p) { return }
+    $bmp = New-Object Drawing.Bitmap($form.Width, $form.Height); $form.DrawToBitmap($bmp, (New-Object Drawing.Rectangle(0, 0, $form.Width, $form.Height))); $bmp.Save($p); $bmp.Dispose(); $status.Text = "Saved $p" } 'Control, P')
+Add-Sep $mFile
+[void](New-Item2 $mFile 'Save layout &as...' { $p = Save-Dialog 'Layout (*.json)|*.json' 'my-layout.json'; if ($p) { Save-Layout $p; $status.Text = "Layout saved to $p" } })
+[void](New-Item2 $mFile '&Load layout...' { $d = New-Object Windows.Forms.OpenFileDialog; $d.Filter = 'Layout (*.json)|*.json'; $d.InitialDirectory = $PSScriptRoot
+    if ($d.ShowDialog($form) -eq 'OK') { Load-Layout $d.FileName; Save-Layout; $status.Text = "Layout loaded from $($d.FileName)" } })
+Add-Sep $mFile
+[void](New-Item2 $mFile 'E&xit' { $form.Close() } 'Alt, F4')
+
+# --- View ---
+$mView = New-Top '&View'
+$vRefresh = New-Item2 $mView '&Refresh now' { Update-Drives; Update-Jobs; Update-Log; Update-Activity; Update-Backups; $status.Text = 'Refreshed {0:T}' -f (Get-Date) } 'F5'
+$vPause = New-Item2 $mView '&Pause updates' { $vPause.Checked = -not $vPause.Checked; if ($vPause.Checked) { $timer.Stop(); $status.Text = 'Updates paused (View > Pause updates to resume)' } else { $timer.Start(); $status.Text = 'Updates resumed' } } 'Control, Space'
+$vRate = New-Item2 $mView 'Update &interval' $null
+foreach ($sec in 1, 2, 5) { $ri = New-Item2 $vRate "$sec second$(if ($sec -gt 1) { 's' })" $null; $ri.Tag = $sec; $ri.Checked = ($sec -eq 1)
+  $ri.Add_Click({ param($s) $timer.Interval = 1000 * $s.Tag; foreach ($x in $vRate.DropDownItems) { $x.Checked = ($x -eq $s) } }) }
+Add-Sep $mView
+$vGrid = New-Item2 $mView 'Show &grid' { $showGrid.Checked = -not $showGrid.Checked } 'Control, G'
+$vSize = New-Item2 $mView 'Grid si&ze' $null
+foreach ($gs in '10', '20', '40') { $gi = New-Item2 $vSize "$gs px" $null; $gi.Tag = $gs; $gi.Add_Click({ param($s) $gridBox.SelectedItem = $s.Tag }) }
+$vLock = New-Item2 $mView '&Lock layout' { $lock.Checked = -not $lock.Checked } 'Control, L'
+[void](New-Item2 $mView 'Rese&t layout' { $reset.PerformClick() } 'Control, R')
+Add-Sep $mView
+$vAnim = New-Item2 $mView 'Flow map &animation' { $vAnim.Checked = -not $vAnim.Checked; if ($vAnim.Checked) { $anim.Start() } else { $anim.Stop(); $flow.Invalidate() } }; $vAnim.Checked = $true
+$vProsp = New-Item2 $mView 'Flow map &prospector' { $script:ShowProspector = -not $script:ShowProspector; $vProsp.Checked = $script:ShowProspector; $flow.Invalidate() }; $vProsp.Checked = $true
+$vArr = New-Item2 $mView 'Flow map a&rrangement' $null
+foreach ($pn in $script:Presets.Keys) { $ai = New-Item2 $vArr $pn $null; $ai.Tag = $pn; $ai.Add_Click({ param($s) Set-Preset $s.Tag }) }
+$vArr.Add_DropDownOpening({ foreach ($x in $vArr.DropDownItems) { $x.Checked = ($x.Tag -eq $script:Preset) } })
+$vTool = New-Item2 $mView 'T&oolbar' { $bar0.Visible = -not $bar0.Visible };
+$vTop = New-Item2 $mView 'Always on to&p' { $form.TopMost = -not $form.TopMost } 'Control, T'
+$vFull = New-Item2 $mView '&Full screen' {
+    if ($form.FormBorderStyle -ne 'None') { $script:PrevBounds = $form.Bounds; $script:PrevState = $form.WindowState; $form.WindowState = 'Normal'; $form.FormBorderStyle = 'None'; $form.Bounds = [Windows.Forms.Screen]::FromControl($form).Bounds }
+    else { $form.FormBorderStyle = 'Sizable'; $form.Bounds = $script:PrevBounds; $form.WindowState = $script:PrevState } } 'F11'
+$mView.Add_DropDownOpening({
+  $vGrid.Checked = $showGrid.Checked; $vLock.Checked = $lock.Checked; $vTool.Checked = $bar0.Visible; $vTop.Checked = $form.TopMost; $vFull.Checked = ($form.FormBorderStyle -eq 'None')
+  foreach ($x in $vSize.DropDownItems) { $x.Checked = ($x.Tag -eq [string]$gridBox.SelectedItem) } })
+
+# --- Widgets: one switch per widget ---
+$mWid = New-Top '&Widgets'
+$script:WidgetItems = @{}; $n = 0
+foreach ($k in $script:Default.Keys) { $n++; $w = $script:Widgets[$k]; $title = $w.Controls['header'].Text.Trim()
+  $wi = New-Item2 $mWid $title $null $(if ($n -le 9) { "Control, D$n" }); $wi.Tag = $k
+  $wi.Add_Click({ param($s) if ($script:Widgets[$s.Tag].Visible) { Close-Widget $s.Tag } else { Restore-Widget $s.Tag } })
+  $script:WidgetItems[$k] = $wi }
+Add-Sep $mWid
+[void](New-Item2 $mWid '&Show all' { foreach ($k in @($script:Widgets.Keys)) { if (-not $script:Widgets[$k].Visible) { Restore-Widget $k } } } 'Control, Shift, A')
+[void](New-Item2 $mWid 'Minimize &all' { foreach ($k in @($script:Widgets.Keys)) { if ($script:Widgets[$k].Visible) { Minimize-Widget $k } } } 'Control, Shift, M')
+$mWid.Add_DropDownOpening({ foreach ($k in $script:WidgetItems.Keys) { $script:WidgetItems[$k].CheckState = $(if ($script:Widgets[$k].Visible) { 'Checked' } elseif ($script:Minimized.Contains($k)) { 'Indeterminate' } else { 'Unchecked' }) } })
+
+# --- Help ---
+$mHelp = New-Top '&Help'
+[void](New-Item2 $mHelp '&Quick guide' { Show-Info 'Organizer Monitor - quick guide' (@(
+      'A live view of the file jobs Claude runs on your drives. It only reads D:\_organize; it never moves or deletes anything itself.', '',
+      'WIDGETS', '  Drag a widget by its title bar; resize it from the corner mark at its bottom right. Both snap to the grid.',
+      '  Widgets menu: switch each widget on or off (Ctrl+1 ... Ctrl+8). The layout and switches are saved when you close.', '',
+      'FLOW MAP', '  Drive cards: HDD = platter, SSD = chip. The bar is space used (orange > 75%, red > 90%). The light and glow mean the drive is busy.',
+      '  Arrows: blue = moving files, green = copying, purple = File History (D: to F:), orange = Backblaze upload. A red ring = deleting.', '',
+      'TALKING TO CLAUDE', '  Pick files or a folder in Files, press "Send selection to Claude", then paste (Ctrl+V) into the chat.',
+      '  The selection is also saved to D:\_organize\gui\selection.txt.', '',
+      'JOBS', '  Each job writes D:\_organize\<job>-progress.txt; Current job shows the most recently updated one.') -join "`r`n") } 'F1')
+[void](New-Item2 $mHelp '&Keyboard shortcuts' { Show-Info 'Keyboard shortcuts' (@(
+      'F5            Refresh now', 'Ctrl+Space    Pause / resume updates', 'F11           Full screen', 'Ctrl+T        Always on top',
+      'Ctrl+G        Show grid', 'Ctrl+L        Lock layout', 'Ctrl+R        Reset layout', 'Ctrl+1 ... 8  Show / hide a widget',
+      'Ctrl+Shift+A  Show all widgets', 'Ctrl+Shift+M  Minimize all widgets', 'Ctrl+O        Open organizer folder', 'Ctrl+E        Open selected in Explorer',
+      'Ctrl+S        Export live log', 'Ctrl+P        Save picture of window', 'F1            Quick guide') -join "`r`n") })
+Add-Sep $mHelp
+[void](New-Item2 $mHelp 'Open &job reports folder' { Start-Process explorer.exe $script:Root })
+[void](New-Item2 $mHelp 'Open &layout file' { if (Test-Path $script:LayoutFile) { Start-Process notepad.exe "`"$($script:LayoutFile)`"" } })
+Add-Sep $mHelp
+[void](New-Item2 $mHelp '&About' { Show-Info 'About Organizer Monitor' ("Organizer Monitor v3`r`nBuilt by Claude for the D:/F: file organization project.`r`n`r`nScript: $PSCommandPath`r`nReads: $($script:Root)`r`nPowerShell $($PSVersionTable.PSVersion)") })
+# ---------- themed tables and ball-on-a-line scrollbars ----------
+Add-Type -ReferencedAssemblies System.Windows.Forms, System.Drawing -TypeDefinition @"
+using System; using System.Drawing; using System.Drawing.Drawing2D; using System.Runtime.InteropServices; using System.Windows.Forms;
+public static class OmList {
+  // Column headers drawn like the card title strips: dark gradient, a line in the widget's colour, light text
+  public static void Style(ListView lv, Color accent, Font font) {
+    lv.OwnerDraw = true;
+    lv.DrawColumnHeader += (s, e) => {
+      var g = e.Graphics; var r = e.Bounds;
+      using (var b = new LinearGradientBrush(r, Color.FromArgb(68, 72, 82), Color.FromArgb(46, 48, 54), 90f)) g.FillRectangle(b, r);
+      using (var p = new Pen(Color.FromArgb(60, 0, 0, 0))) g.DrawLine(p, r.Right - 1, r.Top + 4, r.Right - 1, r.Bottom - 5);
+      using (var p = new Pen(Color.FromArgb(90, 255, 255, 255))) g.DrawLine(p, r.Right, r.Top + 4, r.Right, r.Bottom - 5);
+      using (var b = new SolidBrush(Color.FromArgb(200, accent))) g.FillRectangle(b, r.Left, r.Bottom - 2, r.Width, 2);
+      var flags = TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix;
+      if (e.Header.TextAlign == HorizontalAlignment.Right) flags |= TextFormatFlags.Right; else if (e.Header.TextAlign == HorizontalAlignment.Center) flags |= TextFormatFlags.HorizontalCenter;
+      TextRenderer.DrawText(g, e.Header.Text, font, new Rectangle(r.X + 7, r.Y, r.Width - 14, r.Height - 2), Color.FromArgb(232, 232, 236), flags); };
+    lv.DrawItem += (s, e) => { e.DrawDefault = true; };
+    lv.DrawSubItem += (s, e) => { e.DrawDefault = true; };
+    // the last column fills the rest of the header, so no unthemed strip is left at the right
+    EventHandler fill = (s, e) => { if (lv.Columns.Count > 0) lv.Columns[lv.Columns.Count - 1].Width = -2; };
+    lv.Resize += fill; lv.HandleCreated += fill;
+  }
+}
+public class OmScrollBar : Control {
+  [StructLayout(LayoutKind.Sequential)] struct SCROLLINFO { public uint cbSize, fMask; public int nMin, nMax; public uint nPage; public int nPos, nTrackPos; }
+  [DllImport("user32.dll")] static extern bool GetScrollInfo(IntPtr h, int bar, ref SCROLLINFO si);
+  [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h, int idx);
+  [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr h, int msg, IntPtr w, IntPtr l);
+  const int WS_HSCROLL = 0x100000, WS_VSCROLL = 0x200000, WM_HSCROLL = 0x114, WM_VSCROLL = 0x115, LVM_SCROLL = 0x1014;
+  public static int Thick = SystemInformation.VerticalScrollBarWidth;
+  public Control Target; public bool Vertical; public Color Accent; Control host; Timer timer, hold;
+  int min, max, pos, len; bool dragging, hot; float grab; int holdDir; bool holdPage;
+  public OmScrollBar(Control target, bool vertical, Color accent) {
+    Target = target; Vertical = vertical; Accent = accent;
+    SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+    host = target.Parent; while (host is TableLayoutPanel || host is FlowLayoutPanel) host = host.Parent;
+    Visible = false; host.Controls.Add(this); BringToFront();
+    timer = new Timer(); timer.Interval = 60; timer.Tick += (s, e) => Sync(); timer.Start();
+    hold = new Timer(); hold.Tick += (s, e) => { hold.Interval = 45; Step(holdDir, holdPage); };
+  }
+  bool Has(int style) { return Target.IsHandleCreated && (GetWindowLong(Target.Handle, -16) & style) != 0; }
+  SCROLLINFO Info() { var si = new SCROLLINFO(); si.cbSize = (uint)Marshal.SizeOf(si); si.fMask = 0x17; GetScrollInfo(Target.Handle, Vertical ? 1 : 0, ref si); return si; }
+  public void Sync() {
+    if (!(Target.Visible && Has(Vertical ? WS_VSCROLL : WS_HSCROLL))) { if (Visible) Visible = false; return; }
+    var si = Info(); bool other = Has(Vertical ? WS_HSCROLL : WS_VSCROLL);
+    Rectangle cs = host.RectangleToClient(Target.RectangleToScreen(Target.ClientRectangle));
+    Rectangle r = Vertical ? new Rectangle(cs.Right, cs.Top, Thick, cs.Height + (other ? Thick : 0)) : new Rectangle(cs.Left, cs.Bottom, cs.Width, Thick);
+    if (Bounds != r) Bounds = r;
+    int nmax = Math.Max(si.nMin, si.nMax - (int)Math.Max(si.nPage, 1u) + 1), l = Vertical ? cs.Height : cs.Width;
+    if (si.nMin != min || nmax != max || (!dragging && si.nPos != pos) || l != len) { min = si.nMin; max = nmax; len = l; if (!dragging) pos = si.nPos; Invalidate(); }
+    if (!Visible) { Visible = true; BringToFront(); }
+  }
+  float A { get { return Thick; } } float R { get { return Thick * 0.32f; } }
+  float BallAt(int p) { float span = len - 2 * A - 2 * R; return A + R + (max > min ? (float)(p - min) / (max - min) : 0f) * Math.Max(0, span); }
+  protected override void OnPaint(PaintEventArgs e) {
+    var g = e.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias; g.Clear(Target.BackColor);
+    float c = Thick / 2f, a = A, end = len - A, ball = BallAt(pos), r = R + ((hot || dragging) ? 1.5f : 0);
+    Func<float, float, PointF> P = (along, across) => Vertical ? new PointF(across, along) : new PointF(along, across);
+    using (var p = new Pen(Color.FromArgb(78, 82, 92), 2f)) g.DrawLine(p, P(a + 2, c), P(end - 2, c));
+    using (var p = new Pen(Color.FromArgb(150, Accent), 2f)) g.DrawLine(p, P(a + 2, c), P(ball, c));          // travelled part in colour
+    Color arrow = hot ? Accent : Color.FromArgb(185, Accent); float h = Thick * 0.26f;
+    using (var b = new SolidBrush(arrow)) {
+      g.FillPolygon(b, new[] { P(a * 0.25f, c), P(a * 0.25f + h * 1.3f, c - h), P(a * 0.25f + h * 1.3f, c + h) });
+      g.FillPolygon(b, new[] { P(len - a * 0.25f, c), P(len - a * 0.25f - h * 1.3f, c - h), P(len - a * 0.25f - h * 1.3f, c + h) }); }
+    PointF bc = P(ball, c);
+    if (hot || dragging) using (var b = new SolidBrush(Color.FromArgb(55, Accent))) g.FillEllipse(b, bc.X - r - 3, bc.Y - r - 3, 2 * r + 6, 2 * r + 6);
+    using (var path = new GraphicsPath()) { path.AddEllipse(bc.X - r, bc.Y - r, 2 * r, 2 * r);
+      using (var pb = new PathGradientBrush(path)) { pb.CenterPoint = new PointF(bc.X - r * 0.35f, bc.Y - r * 0.35f);
+        pb.CenterColor = ControlPaint.Light(Accent, 0.6f); pb.SurroundColors = new[] { Accent }; g.FillPath(pb, path); } }
+    using (var p = new Pen(Color.FromArgb(90, 0, 0, 0))) g.DrawEllipse(p, bc.X - r, bc.Y - r, 2 * r, 2 * r);
+  }
+  float Along(MouseEventArgs e) { return Vertical ? e.Y : e.X; }
+  void Step(int dir, bool page) { SendMessage(Target.Handle, Vertical ? WM_VSCROLL : WM_HSCROLL, (IntPtr)((page ? 2 : 0) + (dir > 0 ? 1 : 0)), IntPtr.Zero); Sync(); }
+  void SetPos(int n) {
+    n = Math.Max(min, Math.Min(max, n)); int cur = Info().nPos; if (n == cur) return;
+    var lv = Target as ListView; var sc = Target as ScrollableControl;
+    if (lv != null) { int unit = Vertical ? (lv.Items.Count > 0 ? lv.GetItemRect(0).Height : 16) : 1; int d = (n - cur) * unit;
+      SendMessage(lv.Handle, LVM_SCROLL, (IntPtr)(Vertical ? 0 : d), (IntPtr)(Vertical ? d : 0)); }
+    else if (sc != null && sc.AutoScroll) { var o = sc.AutoScrollPosition; sc.AutoScrollPosition = Vertical ? new Point(-o.X, n) : new Point(n, -o.Y); }
+    else { int wm = Vertical ? WM_VSCROLL : WM_HSCROLL; SendMessage(Target.Handle, wm, (IntPtr)((n << 16) | 4), IntPtr.Zero); SendMessage(Target.Handle, wm, (IntPtr)8, IntPtr.Zero); }
+  }
+  protected override void OnMouseDown(MouseEventArgs e) {
+    if (e.Button != MouseButtons.Left) return; float t = Along(e), ball = BallAt(pos);
+    if (Math.Abs(t - ball) <= R + 4) { dragging = true; grab = t - ball; Capture = true; Invalidate(); return; }
+    holdPage = t >= A && t <= len - A; holdDir = (t < (holdPage ? ball : A)) ? -1 : 1; Step(holdDir, holdPage); hold.Interval = 350; hold.Start();
+  }
+  protected override void OnMouseMove(MouseEventArgs e) {
+    float t = Along(e); bool h = Math.Abs(t - BallAt(pos)) <= R + 4 || t < A || t > len - A; if (h != hot) { hot = h; Invalidate(); }
+    if (!dragging) return; float span = Math.Max(1, len - 2 * A - 2 * R), f = Math.Max(0, Math.Min(1, (t - grab - A - R) / span));
+    int n = min + (int)Math.Round(f * (max - min)); if (n != pos) { pos = n; SetPos(n); Invalidate(); }
+  }
+  protected override void OnMouseUp(MouseEventArgs e) { hold.Stop(); if (dragging) { dragging = false; Capture = false; Sync(); Invalidate(); } }
+  protected override void OnMouseLeave(EventArgs e) { if (hot) { hot = false; Invalidate(); } }
+  protected override void OnMouseWheel(MouseEventArgs e) { for (int i = 0; i < 3; i++) Step(e.Delta > 0 ? -1 : 1, false); }
+}
+"@
+function Wc($k) { $c = $script:WidgetColor[$k]; [Drawing.Color]::FromArgb($c[0], $c[1], $c[2]) }
+[OmList]::Style($files, (Wc 'files'), $hdrFont); [OmList]::Style($log, (Wc 'log'), $hdrFont); [OmList]::Style($jobs, (Wc 'jobs'), $hdrFont)
+$script:Bars = @()
+foreach ($t in @(@($files, 'files'), @($tree, 'files'), @($log, 'log'), @($jobs, 'jobs'), @($bk, 'backups'), @($canvas, 'job'))) {
+  foreach ($v in $true, $false) { $script:Bars += New-Object OmScrollBar($t[0], $v, (Wc $t[1])) } }
+$form.MainMenuStrip = $menu; $form.Controls.Add($menu)
+
+$timer = New-Object Windows.Forms.Timer; $timer.Interval = 1000; $script:Tick = 0
+$timer.Add_Tick({ $script:Tick++
+  try { Update-Log; Update-Jobs; if ($script:Tick % 5 -eq 1) { Update-Clock }; Update-Activity; if ($script:Tick % 10 -eq 1) { Update-Drives }; if ($script:Tick % 15 -eq 1) { Update-Backups } } catch { $status.Text = "Update error: $($_.Exception.Message)" } })
+$form.Add_Shown({ Load-Layout; Update-Drives; Update-Jobs; Update-Log; Update-Activity; Update-Backups; $timer.Start(); $anim.Start() })
+$form.Add_FormClosing({ if (-not $env:OM_SNAPSHOT -and -not $env:OM_SNAPPRESETS) { Save-Layout } })
+if ($env:OM_SNAPPRESETS) {   # test mode: capture the flow map once per preset, then close
+  $form.Add_Shown({ Apply-Layout @{} }); $script:SnapList = @($script:Presets.Keys); $script:SnapI = -1
+  $pt2 = New-Object Windows.Forms.Timer; $pt2.Interval = 1500
+  $pt2.Add_Tick({ $w = $script:Widgets['flow']
+    if ($script:SnapI -ge 0) { $bmp = New-Object Drawing.Bitmap($w.Width, $w.Height); $w.DrawToBitmap($bmp, (New-Object Drawing.Rectangle(0, 0, $w.Width, $w.Height))); $bmp.Save("$($env:OM_SNAPPRESETS)-$($script:SnapList[$script:SnapI]).png"); $bmp.Dispose() }
+    $script:SnapI++; if ($script:SnapI -ge $script:SnapList.Count) { $pt2.Stop(); $form.Close(); return }; Set-Preset $script:SnapList[$script:SnapI] })
+  $form.Add_Shown({ $script:PresetFile = Join-Path $env:TEMP 'om-test-preset.txt'; $pt2.Start() }) }
+if ($env:OM_SNAPSHOT) {   # test mode: default layout, save a picture of the window after a few seconds, then close
+  $form.Add_Shown({ Apply-Layout @{} })
+  if ($env:OM_SNAPACTIONS) { $form.Add_Shown({ Minimize-Widget 'jobs'; Minimize-Widget 'drives'; Close-Widget 'activity'; $fl = $script:Widgets['flow']; $orig = Get-Bounds; $fl.Size = New-Object Drawing.Size(($fl.Width + 300), ($fl.Height + 200)); Resolve-Overlaps $fl $orig }) }
+  $snapT = New-Object Windows.Forms.Timer; $snapT.Interval = 9000
+  $snapT.Add_Tick({ $snapT.Stop()
+    if ($env:OM_SNAPMENU -and -not $script:MenuOpened) { $script:MenuOpened = $true; foreach ($t in $menu.Items) { if ($t.Text -replace '&', '' -eq $env:OM_SNAPMENU) { $t.ShowDropDown() } }; $snapT.Interval = 1500; $snapT.Start(); return }
+    $b = $form.Bounds; $bmp = New-Object Drawing.Bitmap($b.Width, $b.Height); $gr = [Drawing.Graphics]::FromImage($bmp); $gr.CopyFromScreen($b.Location, [Drawing.Point]::Empty, $b.Size); $gr.Dispose(); $bmp.Save($env:OM_SNAPSHOT); $bmp.Dispose(); $form.Close() })
+  $form.Add_Shown({ $form.TopMost = $true; $form.Activate(); $snapT.Start() }) }
+if ($env:OM_DRAWTEST) {   # test mode: draw the prospector large at four points of a hop, then exit
+  $bmp = New-Object Drawing.Bitmap(800, 260); $g = [Drawing.Graphics]::FromImage($bmp); $g.SmoothingMode = 'AntiAlias'; $g.Clear([Drawing.Color]::FromArgb(30, 32, 38))
+  $i = 0; foreach ($hp in 0.0, 0.25, 0.5, 0.95) { $x = 110 + 190 * $i; $gy = 225
+    Fill-Ell $g ([Drawing.Color]::FromArgb(255, 170, 70)) ($x - 18) ($gy) 36 36
+    Draw-Prospector $g $x ([float]($gy - 60 * [math]::Sin([math]::PI * $hp))) 4.5 $(if ($i -eq 3) { -1 } else { 1 }) $hp (0.3 * $i); $i++ }
+  $g.Dispose(); $bmp.Save($env:OM_DRAWTEST); $bmp.Dispose(); return }
+[void]$form.ShowDialog()
+
+

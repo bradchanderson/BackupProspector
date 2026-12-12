@@ -1,0 +1,32 @@
+# Backup Prospector
+
+A desktop dashboard for Windows that shows where your files are, how your backups are doing, and what's moving between your drives right now.
+
+> Early development. The full user guide, the standalone `.exe` and daily release builds are on the way.
+
+## What it does
+
+- **Flow map:** every drive on the PC drawn as a card (SSD or HDD, free space, live read/write speed). Animated arrows show files moving between drives and up to your online backup, with a small prospector riding each one. There are seven arrangements to choose from: Grid, Circle, Line, Star, Tiers, Zigzag and Arc.
+- **Drive info card:** hover over a drive for its model, capacity, health, temperature and wear (when run as administrator), current and peak speeds, and which backups cover it. Click to pin the card.
+- **Backups at a glance:**
+  - **File History**, read from Windows' own settings: whether it's on, its target drive, the folders it protects, and its last activity. It warns you when a backup is overdue.
+  - **Backblaze**, when installed: how much is uploaded and left, upload speed, the current file, and how much is left per drive.
+- **Online backup menu** (taskbar):
+  - Pick the service shown on the flow map from 13 common ones (Backblaze, IDrive, Carbonite, CrashPlan, Acronis, OneDrive, Google Drive, Dropbox, iCloud Drive, pCloud, Box, MEGA, Sync.com).
+  - Backup Prospector detects each service's app on this PC and watches its synced folder for changes.
+  - "Link account" opens the service's own sign-in page. **Backup Prospector never asks for or stores passwords or tokens.**
+- **Widgets:** a file browser, live activity per drive, a live file-operations log, current and recent jobs, and drive space. You can drag, resize, minimize to the taskbar or close each one. Neighbouring widgets move aside to keep their spacing.
+
+## Run it (from source)
+
+Requires Windows 10 or 11 and Windows PowerShell 5.1, which is built in.
+
+```powershell
+powershell -NoProfile -STA -ExecutionPolicy Bypass -File src\BackupProspector.ps1
+```
+
+Settings, layout and reports are kept in `%LOCALAPPDATA%\BackupProspector` (set `BP_HOME` to use another folder). `settings.json` there lists the job folders and log files to watch.
+
+## Privacy
+
+Everything stays on your PC. Backup Prospector reads local status files and Windows performance counters. It sends nothing anywhere and contains no other company's logos: Backblaze's logo is drawn from your own Backblaze install when one is present.

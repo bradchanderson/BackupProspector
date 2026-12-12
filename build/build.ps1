@@ -17,7 +17,7 @@ Add-Type -AssemblyName System.Drawing
 $csc = Join-Path ([Runtime.InteropServices.RuntimeEnvironment]::GetRuntimeDirectory()) 'csc.exe'
 if (-not (Test-Path $csc)) { $csc = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe' }
 $sma = [PSObject].Assembly.Location   # System.Management.Automation.dll of Windows PowerShell 5.1
-function Git { & git -C $repo @args }
+function Git { & git.exe -C $repo @args }
 
 # ---- version: one release a day (yyyy.MM.dd); a second release the same day gets .2, .3, ...
 $date = Get-Date -Format 'yyyy.MM.dd'; $version = $date

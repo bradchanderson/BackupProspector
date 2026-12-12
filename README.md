@@ -2,7 +2,7 @@
 
 A desktop dashboard for Windows that shows where your files are, how your backups are doing, and what's moving between your drives right now.
 
-> Early development. The full user guide, the standalone `.exe` and daily release builds are on the way.
+<img src="docs/images/icon-256.png" width="96" align="right" alt="">
 
 ## What it does
 

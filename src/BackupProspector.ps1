@@ -60,6 +60,7 @@ function Set-DoubleBuffered($c) { [Windows.Forms.Control].GetProperty('DoubleBuf
 
 $form = New-Object Windows.Forms.Form
 $form.Text = $script:AppName; if ($env:BP_EXE -and (Test-Path $env:BP_EXE)) { try { $form.Icon = [Drawing.Icon]::ExtractAssociatedIcon($env:BP_EXE) } catch {} }; $form.Size = New-Object Drawing.Size(1580, 960); $form.MinimumSize = New-Object Drawing.Size(640, 420)
+$wa = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea; if ($wa.Width -lt 1600 -or $wa.Height -lt 980) { $form.WindowState = 'Maximized' }   # small screens: use all of it
 $form.StartPosition = 'CenterScreen'; $form.BackColor = $bg; $form.ForeColor = $fg; $form.Font = $font; $form.FormBorderStyle = 'Sizable'
 
 # ---------- canvas with grid ----------
@@ -1418,6 +1419,7 @@ if ($env:BP_DRAWTEST) {   # test mode: draw the prospector large at four points 
     Draw-Prospector $g $x ([float]($gy - 60 * [math]::Sin([math]::PI * $hp))) 4.5 $(if ($i -eq 3) { -1 } else { 1 }) $hp (0.3 * $i); $i++ }
   $g.Dispose(); $bmp.Save($env:BP_DRAWTEST); $bmp.Dispose(); return }
 [void]$form.ShowDialog()
+
 
 
 

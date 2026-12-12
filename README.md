@@ -42,6 +42,7 @@ powershell -NoProfile -STA -ExecutionPolicy Bypass -File src\BackupProspector.ps
 ```powershell
 .\build\build.ps1             # dist\BackupProspector.exe
 .\build\build.ps1 -Release    # daily release: versioned zip, SHA-256, notes, git tag v<yyyy.MM.dd>
+.\build\register-daily-task.ps1 -At 21:00   # optional: a daily task that releases and pushes when there are new commits
 ```
 
 No SDK is needed; the build uses the C# compiler that ships with Windows' .NET Framework.

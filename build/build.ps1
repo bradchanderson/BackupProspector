@@ -8,8 +8,10 @@
   .\build\build.ps1 -Release     # daily release: dist\BackupProspector-<version>.zip + tag v<version>
 .EXAMPLE
   .\build\build.ps1 -Release -Push   # ...and push the commit and tag to GitHub
+.EXAMPLE
+  .\build\build.ps1 -Release -Push -SkipIfUnchanged   # what the daily task runs: no release when HEAD is already released
 #>
-param([switch]$Release, [switch]$Push)
+param([switch]$Release, [switch]$Push, [switch]$SkipIfUnchanged)
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent; $out = Join-Path $PSScriptRoot 'out'; $dist = Join-Path $repo 'dist'
 New-Item -ItemType Directory $out, $dist -Force | Out-Null
@@ -23,6 +25,7 @@ function Git { & git.exe -C $repo @args }
 $date = Get-Date -Format 'yyyy.MM.dd'; $version = $date
 if ($Release) {
   if (Git status --porcelain) { throw 'Commit your changes first: a release is built from a clean, committed tree.' }
+  if ($SkipIfUnchanged -and (Git tag --points-at HEAD -l 'v*')) { Write-Host "No new commits since release $(Git tag --points-at HEAD -l 'v*' | Select-Object -First 1): nothing to release."; return }
   $n = 1; while (Git tag -l "v$version") { $n++; $version = "$date.$n" }
 } else { $version = "$date-dev" }
 $num = ($date.Split('.') | ForEach-Object { [int]$_ }) + @($(if ($version -match '^\d+\.\d+\.\d+\.(\d+)') { [int]$Matches[1] } else { 0 }))

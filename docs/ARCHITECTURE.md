@@ -55,7 +55,10 @@ Every Windows 10 and 11 PC already has Windows PowerShell 5.1 and .NET Framework
 .\build\build.ps1             # dist\BackupProspector.exe, version yyyy.MM.dd-dev
 .\build\build.ps1 -Release    # also BackupProspector-<version>.zip, .sha256.txt, -notes.md and tag v<version>
 .\build\build.ps1 -Release -Push
+.\build\build.ps1 -Release -Push -SkipIfUnchanged   # does nothing when HEAD is already a release
 ```
+
+`build\register-daily-task.ps1 [-At 21:00]` registers a per-user scheduled task, "Backup Prospector daily release", that runs `build\daily-release.ps1`: the line above, logged to `build\out\daily-release.log`. It runs only while you are signed in (git pushes with your saved GitHub sign-in) and catches up at the next sign-in if a run was missed. Remove it with `Unregister-ScheduledTask -TaskName "Backup Prospector daily release"`.
 
 The build uses the C# compiler that ships with .NET Framework (`csc.exe`), so no SDK is needed. The version is the date, and a second release on the same day becomes `yyyy.MM.dd.2`. The app's icon is drawn by the app's own `Draw-Prospector` function at 16, 32, 48 and 256 px.
 

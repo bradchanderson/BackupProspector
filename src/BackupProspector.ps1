@@ -1284,7 +1284,8 @@ Add-Sep $mHelp
 [void](New-Item2 $mHelp 'Open &layout file' { if (Test-Path $script:LayoutFile) { Start-Process notepad.exe "`"$($script:LayoutFile)`"" } })
 [void](New-Item2 $mHelp 'Project &website' { Start-Process 'https://github.com/bradchanderson/BackupProspector' })
 Add-Sep $mHelp
-[void](New-Item2 $mHelp '&About' { Show-Info "About $($script:AppName)" ("$($script:AppName) $($script:Version)`r`nA live dashboard for drives, backups and file jobs on Windows.`r`n`r`nData folder: $($script:AppHome)`r`nRunning from: $(if ($env:BP_EXE) { $env:BP_EXE } else { $PSCommandPath })`r`nPowerShell $($PSVersionTable.PSVersion)`r`n`r`nMIT licence. Backblaze and the other service names are trademarks of their owners; their logos are not included.") })# ---------- themed tables and ball-on-a-line scrollbars ----------
+[void](New-Item2 $mHelp '&About' { Show-Info "About $($script:AppName)" ("$($script:AppName) $($script:Version)`r`nA live dashboard for drives, backups and file jobs on Windows.`r`n`r`nData folder: $($script:AppHome)`r`nRunning from: $(if ($env:BP_EXE) { $env:BP_EXE } else { $PSCommandPath })`r`nPowerShell $($PSVersionTable.PSVersion)`r`n`r`nMIT licence. Backblaze and the other service names are trademarks of their owners; their logos are not included.") })
+# ---------- themed tables and ball-on-a-line scrollbars ----------
 Add-Type -ReferencedAssemblies System.Windows.Forms, System.Drawing -TypeDefinition @"
 using System; using System.Drawing; using System.Drawing.Drawing2D; using System.Runtime.InteropServices; using System.Windows.Forms;
 public static class OmList {

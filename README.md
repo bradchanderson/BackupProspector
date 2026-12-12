@@ -58,3 +58,7 @@ No SDK is needed; the build uses the C# compiler that ships with Windows' .NET F
 
 Everything stays on your PC. Backup Prospector reads local status files and Windows performance counters. It sends nothing anywhere and contains no other company's logos: Backblaze's logo is drawn from your own Backblaze install when one is present.
 
+
+## License
+
+[MIT](LICENSE). Backblaze and the other service names are trademarks of their owners.

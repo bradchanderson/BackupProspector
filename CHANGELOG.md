@@ -5,6 +5,7 @@ Versions are dates (`yyyy.MM.dd`). A second release on the same day gets `.2`, `
 ## Unreleased
 
 ### Added
+- **License:** MIT (`LICENSE`), included in the release zip.
 - **Daily release task:** `build\register-daily-task.ps1` schedules `build\daily-release.ps1`, which releases and pushes only when there are new commits (`build.ps1 -SkipIfUnchanged`).
 - **Flow map:** every drive drawn as a card, animated arrows for moves, copies, File History and online backup, a prospector riding each arrow, and seven arrangements.
 - **Drive info card:** hover over a drive or the cloud for details; click to pin it.

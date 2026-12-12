@@ -235,6 +235,126 @@ function Update-Taskbar {
 function Update-Clock { $closed = @($script:Widgets.Keys | Where-Object { -not $script:Widgets[$_].Visible -and -not $script:Minimized.Contains($_) }).Count
   $tbClock.Text = $(if ($closed) { "$closed closed  |  " } else { '' }) + (Get-Date).ToString('ddd h:mm tt') }
 
+# ---------- online backup services: pick one for the flow map, link an account, monitor the local client ----------
+# Monitoring reads only what each service's own app leaves on this PC (is it installed and running, its synced folder,
+# changes in that folder). "Link account" opens the service's own sign-in page in your browser: Backup Prospector never
+# sees, asks for or stores a password or token.
+function Get-JsonPath($file, [string[]]$props) { try { $j = Get-Content -LiteralPath $file -Raw | ConvertFrom-Json; foreach ($p in $props) { $j = $j.$p }; [string]$j } catch { $null } }
+function Find-LabelledDrive($pattern) { try { (Get-Volume | Where-Object { $_.DriveLetter -and $_.FileSystemLabel -match $pattern } | Select-Object -First 1).DriveLetter } catch { $null } }
+$script:CloudCatalog = [ordered]@{
+  backblaze = @{ name = 'Backblaze'; kind = 'backup'; color = @(226, 30, 42); proc = 'bztransmit|bzserv|bzbui'; detect = { Test-Path 'C:\ProgramData\Backblaze\bzdata' }; folder = { $null }
+    signin = 'https://secure.backblaze.com/user_signin.htm'; get = 'https://www.backblaze.com/cloud-backup/personal' }
+  onedrive  = @{ name = 'OneDrive'; kind = 'sync'; color = @(40, 120, 220); proc = '^OneDrive$'; detect = { Test-Path "$env:LOCALAPPDATA\Microsoft\OneDrive\OneDrive.exe" }
+    folder = { $p = (Get-ItemProperty 'HKCU:\Software\Microsoft\OneDrive\Accounts\Personal' -ErrorAction SilentlyContinue).UserFolder; if (-not $p) { $p = $env:OneDrive }; $p }
+    signin = 'https://onedrive.live.com/login/'; get = 'https://www.microsoft.com/microsoft-365/onedrive/download' }
+  gdrive    = @{ name = 'Google Drive'; kind = 'sync'; color = @(30, 160, 90); proc = 'GoogleDriveFS'; detect = { Test-Path "$env:ProgramFiles\Google\Drive File Stream" }
+    folder = { $l = Find-LabelledDrive '^Google Drive'; if ($l) { "${l}:\My Drive" } elseif (Test-Path "$env:USERPROFILE\Google Drive") { "$env:USERPROFILE\Google Drive" } }
+    signin = 'https://drive.google.com/'; get = 'https://www.google.com/drive/download/' }
+  dropbox   = @{ name = 'Dropbox'; kind = 'sync'; color = @(0, 97, 254); proc = '^Dropbox$'; detect = { (Test-Path "$env:LOCALAPPDATA\Dropbox\info.json") -or (Test-Path "$env:APPDATA\Dropbox\info.json") }
+    folder = { foreach ($f in "$env:LOCALAPPDATA\Dropbox\info.json", "$env:APPDATA\Dropbox\info.json") { if (Test-Path $f) { $p = Get-JsonPath $f 'personal', 'path'; if (-not $p) { $p = Get-JsonPath $f 'business', 'path' }; if ($p) { return $p } } } }
+    signin = 'https://www.dropbox.com/login'; get = 'https://www.dropbox.com/install' }
+  icloud    = @{ name = 'iCloud Drive'; kind = 'sync'; color = @(90, 160, 240); proc = 'iCloudDrive|iCloudServices'; detect = { Test-Path "$env:USERPROFILE\iCloudDrive" }; folder = { if (Test-Path "$env:USERPROFILE\iCloudDrive") { "$env:USERPROFILE\iCloudDrive" } }
+    signin = 'https://www.icloud.com/'; get = 'https://apps.microsoft.com/detail/9pktq5699m62' }
+  idrive    = @{ name = 'IDrive'; kind = 'backup'; color = @(20, 110, 190); proc = '^IDrive'; detect = { (Test-Path "${env:ProgramFiles(x86)}\IDriveWindows") -or (Test-Path "$env:ProgramFiles\IDriveWindows") }; folder = { $null }
+    signin = 'https://www.idrive.com/idrive/login/loginForm'; get = 'https://www.idrive.com/online-backup-download' }
+  carbonite = @{ name = 'Carbonite'; kind = 'backup'; color = @(0, 150, 140); proc = 'Carbonite'; detect = { (Test-Path "$env:ProgramFiles\Carbonite") -or (Test-Path "${env:ProgramFiles(x86)}\Carbonite") }; folder = { $null }
+    signin = 'https://account.carbonite.com/'; get = 'https://www.carbonite.com/' }
+  crashplan = @{ name = 'CrashPlan'; kind = 'backup'; color = @(120, 190, 60); proc = 'CrashPlan|Code42'; detect = { (Test-Path "$env:ProgramFiles\CrashPlan") -or (Test-Path "$env:ProgramFiles\Code42") }; folder = { $null }
+    signin = 'https://www.crashplan.com/en-us/login/'; get = 'https://www.crashplan.com/' }
+  acronis   = @{ name = 'Acronis True Image'; kind = 'backup'; color = @(30, 100, 200); proc = 'TrueImage|Acronis'; detect = { Test-Path "${env:ProgramFiles(x86)}\Acronis" }; folder = { $null }
+    signin = 'https://account.acronis.com/'; get = 'https://www.acronis.com/products/true-image/' }
+  pcloud    = @{ name = 'pCloud'; kind = 'sync'; color = @(23, 189, 206); proc = '^pCloud'; detect = { Test-Path "$env:ProgramFiles\pCloud Drive" }; folder = { $l = Find-LabelledDrive '^pCloud'; if ($l) { "${l}:\" } }
+    signin = 'https://my.pcloud.com/'; get = 'https://www.pcloud.com/download-free-online-cloud-file-storage.html' }
+  box       = @{ name = 'Box'; kind = 'sync'; color = @(0, 97, 213); proc = '^Box$'; detect = { Test-Path "$env:ProgramFiles\Box\Box" }; folder = { if (Test-Path "$env:USERPROFILE\Box") { "$env:USERPROFILE\Box" } }
+    signin = 'https://account.box.com/login'; get = 'https://www.box.com/resources/downloads' }
+  mega      = @{ name = 'MEGA'; kind = 'sync'; color = @(217, 39, 46); proc = 'MEGAsync'; detect = { Test-Path "$env:LOCALAPPDATA\MEGAsync" }; folder = { if (Test-Path "$env:USERPROFILE\MEGA") { "$env:USERPROFILE\MEGA" } }
+    signin = 'https://mega.nz/login'; get = 'https://mega.io/desktop' }
+  syncdotcom = @{ name = 'Sync.com'; kind = 'sync'; color = @(30, 140, 230); proc = '^Sync( |$)|SyncApp'; detect = { Test-Path "${env:ProgramFiles(x86)}\Sync.com" }; folder = { if (Test-Path "$env:USERPROFILE\Sync") { "$env:USERPROFILE\Sync" } }
+    signin = 'https://cp.sync.com/login'; get = 'https://www.sync.com/install/' } }
+# settings: onlineBackups = { id: { monitor, folder, linkedOn } }, primaryCloud = id or 'none'
+$script:Cloud = @{}; if ($script:Settings.onlineBackups) { foreach ($p in $script:Settings.onlineBackups.PSObject.Properties) { $script:Cloud[$p.Name] = @{ monitor = [bool]$p.Value.monitor; folder = [string]$p.Value.folder; linkedOn = [string]$p.Value.linkedOn } } }
+function Save-Settings { $o = [ordered]@{}; foreach ($k in $script:Cloud.Keys) { $o[$k] = $script:Cloud[$k] }; $script:Settings.onlineBackups = $o
+  try { $script:Settings | ConvertTo-Json -Depth 5 | Set-Content $script:SettingsFile -Encoding UTF8 } catch {} }
+function Test-CloudInstalled($id) { try { [bool](& $script:CloudCatalog[$id].detect) } catch { $false } }
+$script:ProcNames = @(); $script:ProcAt = [datetime]::MinValue
+function Test-CloudRunning($id) { if (((Get-Date) - $script:ProcAt).TotalSeconds -gt 10) { $script:ProcNames = @(Get-Process | ForEach-Object ProcessName); $script:ProcAt = Get-Date }
+  $rx = $script:CloudCatalog[$id].proc; [bool]($script:ProcNames | Where-Object { $_ -match $rx } | Select-Object -First 1) }
+function Get-CloudFolder($id) { $c = $script:Cloud[$id]; if ($c -and $c.folder) { return $c.folder }; try { & $script:CloudCatalog[$id].folder } catch { $null } }
+# first run: monitor every service found on this PC; Backblaze (richest status) or the first one found goes on the flow map
+if (-not $script:Settings.Contains('primaryCloud') -or -not $script:Settings.primaryCloud) {
+  $found = @($script:CloudCatalog.Keys | Where-Object { Test-CloudInstalled $_ }); foreach ($id in $found) { if (-not $script:Cloud[$id]) { $script:Cloud[$id] = @{ monitor = $true; folder = ''; linkedOn = '' } } }
+  $script:Settings.primaryCloud = $(if ($found -contains 'backblaze') { 'backblaze' } elseif ($found.Count) { $found[0] } else { 'none' }); Save-Settings }
+$script:Primary = [string]$script:Settings.primaryCloud
+# live change counters for synced folders (FileSystemWatcher; events are queued and read by the 1-second timer)
+$script:CloudWatch = @{}; $script:CloudStats = @{}
+function Start-CloudWatchers {
+  foreach ($w in $script:CloudWatch.Values) { try { $w.EnableRaisingEvents = $false; $w.Dispose() } catch {} }; $script:CloudWatch = @{}
+  foreach ($id in @($script:Cloud.Keys)) { if (-not $script:Cloud[$id].monitor) { continue }; $f = Get-CloudFolder $id
+    if (-not $script:CloudStats[$id]) { $script:CloudStats[$id] = @{ changes = 0; last = $null; lastFile = ''; q = [Collections.Concurrent.ConcurrentQueue[string]]::new() } }
+    if ($f -and (Test-Path -LiteralPath $f)) { try { $w = New-Object IO.FileSystemWatcher($f); $w.IncludeSubdirectories = $true; $w.NotifyFilter = 'FileName, LastWrite, Size'; $w.InternalBufferSize = 65536
+        $q = $script:CloudStats[$id].q; $h = { $Event.MessageData.Enqueue($EventArgs.FullPath) }.GetNewClosure()
+        foreach ($ev in 'Changed', 'Created', 'Renamed', 'Deleted') { [void](Register-ObjectEvent $w $ev -MessageData $q -Action { $Event.MessageData.Enqueue($EventArgs.FullPath) }) }
+        $w.EnableRaisingEvents = $true; $script:CloudWatch[$id] = $w } catch {} } } }
+function Update-CloudStats { foreach ($id in @($script:CloudStats.Keys)) { $s = $script:CloudStats[$id]; $p = $null; $n = 0
+    while ($s.q.TryDequeue([ref]$p)) { $n++; $s.lastFile = $p }; if ($n) { $s.changes += $n; $s.last = Get-Date } } }
+function Get-CloudStatus($id) { $cat = $script:CloudCatalog[$id]; $inst = Test-CloudInstalled $id; $run = Test-CloudRunning $id; $f = Get-CloudFolder $id; $s = $script:CloudStats[$id]
+  $state = if (-not $inst -and -not $run) { 'not installed' } elseif (-not $run) { 'installed, not running' } elseif ($s -and $s.last -and ((Get-Date) - $s.last).TotalSeconds -lt 15) { 'syncing' } else { 'running' }
+  if ($id -eq 'backblaze' -and $script:Bz) { $state = $(if ($script:Bz.state -eq 'transmitting') { 'uploading' } else { [string]$script:Bz.state }) }
+  @{ id = $id; name = $cat.name; kind = $cat.kind; installed = $inst; running = $run; folder = $f; state = $state; stats = $s; linkedOn = $(if ($script:Cloud[$id]) { $script:Cloud[$id].linkedOn }) } }
+function Set-PrimaryCloud($id) { $script:Primary = $id; $script:Settings.primaryCloud = $id
+  if ($id -ne 'none' -and -not $script:Cloud[$id]) { $script:Cloud[$id] = @{ monitor = $true; folder = ''; linkedOn = '' } } elseif ($id -ne 'none') { $script:Cloud[$id].monitor = $true }
+  Save-Settings; Start-CloudWatchers; Reset-FlowNodes; $cloudBtn.Invalidate(); $status.Text = $(if ($id -eq 'none') { 'Flow map: no online backup shown' } else { "Flow map shows $($script:CloudCatalog[$id].name)" }) }
+function Link-CloudAccount($id) { $cat = $script:CloudCatalog[$id]
+  $r = [Windows.Forms.MessageBox]::Show("Backup Prospector will open $($cat.name)'s own sign-in page in your web browser.`r`n`r`nSign in there (and in the $($cat.name) app, if you use it). Backup Prospector never sees or stores your password; it monitors the app on this PC.`r`n`r`nOpen the sign-in page now?", "Link $($cat.name)", 'OKCancel', 'Information')
+  if ($r -ne 'OK') { return }; Start-Process $cat.signin
+  if (-not $script:Cloud[$id]) { $script:Cloud[$id] = @{ monitor = $true; folder = ''; linkedOn = '' } }; $script:Cloud[$id].monitor = $true; $script:Cloud[$id].linkedOn = (Get-Date).ToString('yyyy-MM-dd')
+  Save-Settings; Start-CloudWatchers; Write-Op 'link' $cat.name $cat.signin }
+function Pick-CloudFolder($id) { $d = New-Object Windows.Forms.FolderBrowserDialog; $d.Description = "Choose the folder $($script:CloudCatalog[$id].name) keeps in sync"; $cur = Get-CloudFolder $id; if ($cur) { $d.SelectedPath = $cur }
+  if ($d.ShowDialog() -eq 'OK') { if (-not $script:Cloud[$id]) { $script:Cloud[$id] = @{ monitor = $true; folder = ''; linkedOn = '' } }; $script:Cloud[$id].folder = $d.SelectedPath; $script:Cloud[$id].monitor = $true; Save-Settings; Start-CloudWatchers } }
+# taskbar button (left) that opens the services menu
+$script:CloudHot = $false
+$cloudBtn = New-Object Windows.Forms.Label; $cloudBtn.Dock = 'Left'; $cloudBtn.Width = 250; $cloudBtn.Cursor = [Windows.Forms.Cursors]::Hand; $cloudBtn.BackColor = [Drawing.Color]::Transparent; Set-DoubleBuffered $cloudBtn
+$cloudBtn.Add_MouseEnter({ $script:CloudHot = $true; $cloudBtn.Invalidate() }); $cloudBtn.Add_MouseLeave({ $script:CloudHot = $false; $cloudBtn.Invalidate() })
+$cloudBtn.Add_Paint({ param($s, $e) $g = $e.Graphics; $g.SmoothingMode = 'AntiAlias'
+  $id = $script:Primary; $rgb = if ($id -and $script:CloudCatalog[$id]) { $script:CloudCatalog[$id].color } else { @(130, 130, 140) }; $base = [Drawing.Color]::FromArgb($rgb[0], $rgb[1], $rgb[2])
+  $p = Card-Path 9 6 ($s.Width - 14) ($s.Height - 13) 8
+  $lg = New-Object Drawing.Drawing2D.LinearGradientBrush((New-Object Drawing.RectangleF(0, 0, $s.Width, $s.Height)), $(if ($script:CloudHot) { [Drawing.Color]::FromArgb(84, 88, 102) } else { [Drawing.Color]::FromArgb(64, 68, 78) }), [Drawing.Color]::FromArgb(40, 42, 48), 90); $g.FillPath($lg, $p); $lg.Dispose()
+  $bp = New-Object Drawing.Pen([Drawing.Color]::FromArgb($(if ($script:CloudHot) { 255 } else { 170 }), $base), 1.5); $g.DrawPath($bp, $p); $bp.Dispose(); $p.Dispose()
+  $ic = New-Object Drawing.Font('Segoe MDL2 Assets', 11); $ib = New-Object Drawing.SolidBrush($base); $g.DrawString([string][char]0xE753, $ic, $ib, 17, ($s.Height / 2 - 9)); $ib.Dispose(); $ic.Dispose()
+  $st = if ($id -and $id -ne 'none' -and $script:CloudCatalog[$id]) { Get-CloudStatus $id } else { $null }
+  $txt = if ($st) { "$($st.name) - $($st.state)" } else { 'Online backup: none' }
+  $dot = if (-not $st) { [Drawing.Color]::FromArgb(110, 112, 120) } elseif ($st.state -match 'not') { [Drawing.Color]::FromArgb(255, 150, 110) } else { [Drawing.Color]::FromArgb(120, 210, 140) }
+  $db = New-Object Drawing.SolidBrush($dot); $g.FillEllipse($db, 42, ($s.Height / 2 - 4), 8, 8); $db.Dispose()
+  $tb = New-Object Drawing.SolidBrush($fg); $sf = New-Object Drawing.StringFormat; $sf.LineAlignment = 'Center'; $sf.Trimming = 'EllipsisCharacter'; $sf.FormatFlags = 'NoWrap'
+  $g.DrawString($txt, $hdrFont, $tb, (New-Object Drawing.RectangleF(56, 0, ($s.Width - 86), $s.Height)), $sf); $tb.Dispose(); $sf.Dispose()
+  $ab = New-Object Drawing.SolidBrush($dim); $af = New-Object Drawing.Font('Segoe MDL2 Assets', 7.5); $g.DrawString([string][char]0xE70E, $af, $ab, ($s.Width - 26), ($s.Height / 2 - 6)); $ab.Dispose(); $af.Dispose() })
+function Show-CloudMenu {
+  $m = New-Object Windows.Forms.ContextMenuStrip; $m.Renderer = New-Object Windows.Forms.ToolStripProfessionalRenderer((New-Object OmDarkColors)); $m.ShowImageMargin = $true; $m.ForeColor = $fg
+  $h = $m.Items.Add('Online backup - pick one for the flow map; all checked ones are monitored'); $h.Enabled = $false
+  [void]$m.Items.Add((New-Object Windows.Forms.ToolStripSeparator))
+  foreach ($kind in 'backup', 'sync') {
+    $hd = $m.Items.Add($(if ($kind -eq 'backup') { 'BACKUP SERVICES  (whole-PC, offsite)' } else { 'CLOUD DRIVES  (sync a folder)' })); $hd.Enabled = $false
+    foreach ($id in @($script:CloudCatalog.Keys | Where-Object { $script:CloudCatalog[$_].kind -eq $kind })) { $cat = $script:CloudCatalog[$id]; $st = Get-CloudStatus $id
+      $it = New-Object Windows.Forms.ToolStripMenuItem("$($cat.name)    ($($st.state)$(if ($st.linkedOn) { ', linked' }))"); $it.Tag = $id; $it.Checked = ($script:Primary -eq $id)
+      $bmp = New-Object Drawing.Bitmap(16, 16); $gg = [Drawing.Graphics]::FromImage($bmp); $gg.SmoothingMode = 'AntiAlias'; $cb = New-Object Drawing.SolidBrush([Drawing.Color]::FromArgb($cat.color[0], $cat.color[1], $cat.color[2])); $gg.FillEllipse($cb, 3, 3, 10, 10); $cb.Dispose(); $gg.Dispose(); $it.Image = $bmp
+      if (-not $st.installed -and -not $st.running) { $it.ForeColor = $dim }
+      $a = $it.DropDownItems.Add('Show on the flow map'); $a.Tag = $id; $a.Add_Click({ param($s) Set-PrimaryCloud $s.Tag })
+      $mon = New-Object Windows.Forms.ToolStripMenuItem('Monitor'); $mon.Tag = $id; $mon.Checked = [bool]($script:Cloud[$id] -and $script:Cloud[$id].monitor); [void]$it.DropDownItems.Add($mon)
+      $mon.Add_Click({ param($s) $i = $s.Tag; if (-not $script:Cloud[$i]) { $script:Cloud[$i] = @{ monitor = $false; folder = ''; linkedOn = '' } }; $script:Cloud[$i].monitor = -not $script:Cloud[$i].monitor; Save-Settings; Start-CloudWatchers })
+      $a = $it.DropDownItems.Add('Link account (opens its sign-in page)...'); $a.Tag = $id; $a.Add_Click({ param($s) Link-CloudAccount $s.Tag })
+      if ($kind -eq 'sync') { $a = $it.DropDownItems.Add($(if ($st.folder) { "Synced folder: $($st.folder)" } else { 'Choose synced folder...' })); $a.Tag = $id; $a.Add_Click({ param($s) Pick-CloudFolder $s.Tag })
+        if ($st.folder) { $a = $it.DropDownItems.Add('Open synced folder'); $a.Tag = $st.folder; $a.Add_Click({ param($s) Start-Process explorer.exe "`"$($s.Tag)`"" }) } }
+      if ($st.stats -and $st.stats.changes) { $a = $it.DropDownItems.Add(('{0:N0} changes seen, last {1}' -f $st.stats.changes, (Fmt-Ago $st.stats.last))); $a.Enabled = $false }
+      if (-not $st.installed) { $a = $it.DropDownItems.Add("Get the $($cat.name) app..."); $a.Tag = $cat.get; $a.Add_Click({ param($s) Start-Process $s.Tag }) }
+      [void]$m.Items.Add($it) }
+    [void]$m.Items.Add((New-Object Windows.Forms.ToolStripSeparator)) }
+  $n = New-Object Windows.Forms.ToolStripMenuItem('None - hide the online backup from the flow map'); $n.Checked = ($script:Primary -eq 'none'); $n.Add_Click({ Set-PrimaryCloud 'none' }); [void]$m.Items.Add($n)
+  $r = $m.Items.Add('Detect again'); $r.Add_Click({ $script:ProcAt = [datetime]::MinValue; Start-CloudWatchers; $cloudBtn.Invalidate(); $status.Text = 'Online backup services re-detected' })
+  foreach ($i in $m.Items) { if ($i -is [Windows.Forms.ToolStripMenuItem]) { foreach ($d in $i.DropDownItems) { $d.ForeColor = $fg } } }
+  $m.Show($cloudBtn, (New-Object Drawing.Point(8, 0)), [Windows.Forms.ToolStripDropDownDirection]::AboveRight) }
+$cloudBtn.Add_Click({ Show-CloudMenu })
+$taskbar.Controls.Add($cloudBtn); $tbItems.BringToFront()
+
 # ---------- widget: files ----------
 $fw = New-Object Windows.Forms.TableLayoutPanel; $fw.RowCount = 3; $fw.ColumnCount = 1
 [void]$fw.RowStyles.Add((New-Object Windows.Forms.RowStyle('Percent', 45))); [void]$fw.RowStyles.Add((New-Object Windows.Forms.RowStyle('Percent', 55))); [void]$fw.RowStyles.Add((New-Object Windows.Forms.RowStyle('AutoSize')))
@@ -386,10 +506,14 @@ try { foreach ($inst in (New-Object Diagnostics.PerformanceCounterCategory('Phys
 } catch {}
 $script:DriveKind = @{}; try { foreach ($pd in Get-PhysicalDisk) { foreach ($pt in Get-Partition -DiskNumber $pd.DeviceId -ErrorAction SilentlyContinue | Where-Object DriveLetter) { $script:DriveKind["$($pt.DriveLetter):"] = "$($pd.MediaType) $($pd.BusType)" } } } catch {}
 function Add-Hist($k, [double]$v) { if (-not $script:Hist[$k]) { $script:Hist[$k] = New-Object Collections.Generic.List[double] }; $h = $script:Hist[$k]; $h.Add($v); while ($h.Count -gt 180) { $h.RemoveAt(0) } }
+$script:Moved = @{}; $script:Peak = @{}; $script:LastSample = Get-Date; $script:OpenedAt = Get-Date
 function Update-Activity {
+  $now = Get-Date; $dt = ($now - $script:LastSample).TotalSeconds; $script:LastSample = $now
   $rows = @()
   foreach ($k in $script:Perf.Keys) { $p = $script:Perf[$k]; $rd = $p.r.NextValue(); $wr = $p.w.NextValue(); $busy = [math]::Min(100, [math]::Max(0, 100 - $p.idle.NextValue()))
     Add-Hist $k $busy; $script:DStat[$k.Substring(0, 1)] = @{ rd = $rd; wr = $wr; busy = $busy }
+    $l1 = $k.Substring(0, 1); if (-not $script:Moved[$l1]) { $script:Moved[$l1] = @{ rd = 0.0; wr = 0.0 }; $script:Peak[$l1] = @{ rd = 0.0; wr = 0.0 } }
+    $script:Moved[$l1].rd += $rd * $dt; $script:Moved[$l1].wr += $wr * $dt; $script:Peak[$l1].rd = [math]::Max($script:Peak[$l1].rd, $rd); $script:Peak[$l1].wr = [math]::Max($script:Peak[$l1].wr, $wr)
     $rows += @{ key = $k; label = "$k  $($script:DriveKind[$k])"; text = 'read {0}/s   write {1}/s   busy {2:N0}%' -f (Fmt-Bytes $rd), (Fmt-Bytes $wr), $busy; max = 100; color = $accent } }
   if ($script:Net) { $up = 0; $dn = 0; foreach ($n in $script:Net) { $up += $n.up.NextValue(); $dn += $n.down.NextValue() }
     Add-Hist 'net' ($up * 8 / 1e6); $script:NetUp = $up
@@ -573,7 +697,7 @@ function Ring([double]$cx, [double]$cy, [double]$rx, [double]$ry, [double]$start
 function Arc($keys) { $m = [ordered]@{}; $n = $keys.Count
   for ($i = 0; $i -lt $n; $i++) { $a = [math]::PI * (1 - $i / ($n - 1)); $m[$keys[$i]] = @((0.5 + 0.4 * [math]::Cos($a)), (0.74 - 0.52 * [math]::Sin($a))) }; $m }
 # Nodes: SSDs, then hard drives, then the Backblaze cloud when it is installed. Presets are generated for any number of drives.
-$script:HasCloud = Test-Path 'C:\ProgramData\Backblaze\bzdata\bzreports'
+$script:HasCloud = $script:Primary -and $script:Primary -ne 'none' -and $script:CloudCatalog.Contains($script:Primary)
 $script:Ssd = @($script:Letters | Where-Object { -not $script:DriveInfo[$_].isHdd }); $script:Hdd = @($script:Letters | Where-Object { $script:DriveInfo[$_].isHdd })
 $script:NodeKeys = @($script:Ssd) + @($script:Hdd) + @($(if ($script:HasCloud) { 'CLOUD' }))
 $script:Hub = if ($script:Hdd.Count) { $script:Hdd[0] } elseif ($script:Letters.Count) { $script:Letters[0] } else { 'CLOUD' }
@@ -594,6 +718,12 @@ function Build-Presets {
   $P.Arc = if ($n -ge 2) { Arc $k } else { $l }
   $P }
 $script:Presets = Build-Presets
+function Reset-FlowNodes {   # the online backup was switched: rebuild the node list and presets; nodes glide to their new places
+  $script:HasCloud = $script:Primary -and $script:Primary -ne 'none' -and $script:CloudCatalog.Contains($script:Primary)
+  $script:NodeKeys = @($script:Ssd) + @($script:Hdd) + @($(if ($script:HasCloud) { 'CLOUD' })); $script:Presets = Build-Presets
+  $tgt = $script:Presets[$script:Preset]; foreach ($k in @($script:NodePos.Keys)) { if (-not $tgt.Contains($k)) { $script:NodePos.Remove($k); $script:NodeRects.Remove($k) } }
+  foreach ($k in $tgt.Keys) { if (-not $script:NodePos.Contains($k)) { $script:NodePos[$k] = @($tgt[$k][0], $tgt[$k][1]) } }
+  if ($script:PinNode -and -not $script:NodePos.Contains($script:PinNode)) { $script:PinNode = $null }; $flow.Invalidate(); foreach ($b in $script:PresetButtons) { $b.Invalidate() } }
 $script:PresetTips = @{ Grid = 'SSDs, then hard drives, then the cloud'; Circle = 'Everything around a ring'; Line = 'One row, fastest to slowest storage'
   Star = 'The main hard drive in the middle'; Tiers = 'Cloud on top, hard drives, then SSDs'; Zigzag = 'Alternating up and down'; Arc = 'A rainbow arc, left to right' }
 $script:PresetFile = Join-Path $script:AppHome 'flowpreset.txt'
@@ -629,9 +759,101 @@ function Get-Flows {
   if ($fh -and $fh.enabled -and $fh.targetLetter -and $fh.lastActivity -and ((Get-Date) - $fh.lastActivity).TotalMinutes -lt 10 -and $script:DStat[$fh.targetLetter] -and $script:DStat[$fh.targetLetter].wr -gt 1MB) {
     $src = @($fh.sourceLetters | Where-Object { $_ -ne $fh.targetLetter -and $script:NodePos.Contains($_) } | Sort-Object { if ($script:DStat[$_]) { -$script:DStat[$_].rd } else { 0 } }) | Select-Object -First 1
     if ($src -and $script:NodePos.Contains($fh.targetLetter)) { $list += @{ from = $src; to = $fh.targetLetter; label = 'File History  {0}/s' -f (Fmt-Bytes $script:DStat[$fh.targetLetter].wr); color = [Drawing.Color]::FromArgb(200, 160, 255); speed = 0.35 } } }
+  # cloud drive (OneDrive, Dropbox, ...): its synced folder changed in the last 6 seconds and its app is running
+  $pid1 = $script:Primary; if ($pid1 -and $pid1 -ne 'backblaze' -and $script:NodePos.Contains('CLOUD') -and $script:CloudStats[$pid1] -and $script:CloudStats[$pid1].last -and ((Get-Date) - $script:CloudStats[$pid1].last).TotalSeconds -lt 6) {
+    $cf = Get-CloudFolder $pid1; $cl = if ($cf -match '^([A-Za-z]):') { $Matches[1].ToUpper() }; $cc = $script:CloudCatalog[$pid1].color
+    if ($cl -and $script:NodePos.Contains($cl) -and (Test-CloudRunning $pid1)) { $list += @{ from = $cl; to = 'CLOUD'; label = "$($script:CloudCatalog[$pid1].name) syncing"; color = [Drawing.Color]::FromArgb($cc[0], $cc[1], $cc[2]); speed = 0.4 } } }
   # Backblaze: from the drive its current file is on
-  if ($script:Bz -and $script:Bz.state -eq 'transmitting' -and $script:Bz.drive -and $script:NodePos.Contains($script:Bz.drive) -and $script:NodePos.Contains('CLOUD')) { $list += @{ from = $script:Bz.drive; to = 'CLOUD'; label = 'Backblaze  {0:N0} Mbit/s' -f ($script:NetUp * 8 / 1e6); color = [Drawing.Color]::FromArgb(255, 170, 70); speed = [math]::Min(0.9, 0.2 + $script:NetUp * 8 / 1e6 / 150) } }
+  if ($script:Bz -and $script:Bz.state -eq 'transmitting' -and $script:Bz.drive -and $script:NodePos.Contains($script:Bz.drive) -and $script:NodePos.Contains('CLOUD') -and $script:Primary -eq 'backblaze') { $list += @{ from = $script:Bz.drive; to = 'CLOUD'; label = 'Backblaze  {0:N0} Mbit/s' -f ($script:NetUp * 8 / 1e6); color = [Drawing.Color]::FromArgb(255, 170, 70); speed = [math]::Min(0.9, 0.2 + $script:NetUp * 8 / 1e6 / 150) } }
   $list }
+# ---------- drive info card: hover a drive (or the cloud) for details; click to pin it ----------
+$script:NodeRects = @{}; $script:HoverNode = $null; $script:PinNode = $null
+function Get-ReliabilityFor($letter) {
+  # temperature, wear and errors from Windows' storage reliability counters (often needs admin; cached either way)
+  $di = $script:DriveInfo[$letter]; if (-not $di -or $di.disk -lt 0) { return $null }
+  if ($script:Reliability.ContainsKey($di.disk)) { return $script:Reliability[$di.disk] }
+  $r = $null; try { $pd = Get-PhysicalDisk | Where-Object { [int]$_.DeviceId -eq $di.disk } | Select-Object -First 1; if ($pd) { $c = $pd | Get-StorageReliabilityCounter -ErrorAction Stop
+      $r = @{ temp = $c.Temperature; tempMax = $c.TemperatureMax; wear = $c.Wear; hours = $c.PowerOnHours; readErr = $c.ReadErrorsUncorrected; writeErr = $c.WriteErrorsUncorrected } } } catch {}
+  $script:Reliability[$di.disk] = $r; $r }
+function Get-CardInfo($k) {
+  $rows = New-Object Collections.Generic.List[object]; $warn = [Drawing.Color]::FromArgb(255, 150, 110); $good = [Drawing.Color]::FromArgb(120, 210, 140)
+  function Row($a, $b, $c) { $rows.Add(@($a, $b, $c)) }
+  if ($k -eq 'CLOUD' -and $script:Primary -ne 'backblaze') { $cs = Get-CloudStatus $script:Primary
+    Row 'Status' $cs.state $(if ($cs.state -match 'not') { $warn } else { $good })
+    Row 'App' $(if ($cs.installed) { 'installed' + $(if ($cs.running) { ', running' } else { ', not running' }) } else { 'not found on this PC' }) $null
+    if ($cs.kind -eq 'sync') { Row 'Synced folder' $(if ($cs.folder) { $cs.folder } else { 'not found - choose it in the taskbar menu' }) $(if ($cs.folder) { $null } else { $warn }) }
+    if ($cs.folder -and (Test-Path -LiteralPath $cs.folder)) { $dl = if ($cs.folder -match '^([A-Za-z]):') { $Matches[1].ToUpper() }; if ($dl -and $script:DFree[$dl]) { Row 'On drive' ('{0}:  {1} free' -f $dl, (Fmt-Bytes $script:DFree[$dl].free)) $null } }
+    if ($cs.stats) { Row 'Changes seen' $(if ($cs.stats.changes) { '{0:N0} since opened, last {1}' -f $cs.stats.changes, (Fmt-Ago $cs.stats.last) } else { 'none since opened' }) $null
+      if ($cs.stats.lastFile) { Row 'Last file' ([IO.Path]::GetFileName($cs.stats.lastFile)) $null } }
+    Row 'Account' $(if ($cs.linkedOn) { "linked $($cs.linkedOn) (signed in on its own site)" } else { 'not linked here - taskbar menu > Link account' }) $null
+    $others = @($script:Cloud.Keys | Where-Object { $_ -ne $script:Primary -and $script:Cloud[$_].monitor } | ForEach-Object { $o = Get-CloudStatus $_; "$($o.name): $($o.state)" })
+    if ($others.Count) { Row 'Also monitored' ($others -join '; ') $null }
+    return @{ title = $cs.name; sub = $(if ($cs.kind -eq 'sync') { 'Cloud drive (keeps a folder in sync)' } else { 'Online backup service' }); rows = $rows; bar = $null } }
+  if ($k -eq 'CLOUD') { $b = $script:Bz
+    $title = 'Backblaze'; $sub = 'Offsite cloud backup'
+    if (-not $b) { Row 'Status' 'No data yet' $null; return @{ title = $title; sub = $sub; rows = $rows; bar = $null } }
+    Row 'State' $(if ($b.state -eq 'transmitting') { 'Uploading' } else { [string]$b.state }) $(if ($b.state -eq 'transmitting') { $good } else { $null })
+    Row 'Selected' (Fmt-Bytes $b.total) $null
+    Row 'Uploaded' ('{0:N1}%' -f $b.pct) $null
+    Row 'Left' ('{0} in {1:N0} files' -f (Fmt-Bytes $b.left), $b.leftFiles) $null
+    if ($b.rate -gt 0) { Row 'Speed' ('{0}/s  ({1:N0} Mbit/s)' -f (Fmt-Bytes $b.rate), ($b.rate * 8 / 1e6)) $null; Row 'Done in' ('about ' + (Fmt-Span ($b.left / $b.rate))) $null }
+    Row 'Today' ('{0:N0} files uploaded{1}' -f $b.okToday, $(if ($b.failToday) { ", $($b.failToday) failed (retried)" } else { '' })) $null
+    if ($b.current) { Row 'Now' ([IO.Path]::GetFileName($b.current)) $null }
+    Row 'Left per drive' ($b.perDrive -join '  ') $null
+    return @{ title = $title; sub = $sub; rows = $rows; bar = $b.pct / 100; barText = 'uploaded' } }
+  $di = $script:DriveInfo[$k]; $fr = $script:DFree[$k]; $st = $script:DStat[$k]
+  $size = if ($fr) { [double]$fr.size } else { $di.size }; $free = if ($fr) { [double]$fr.free } else { $di.free }; $used = $size - $free
+  $title = '{0}:  {1}' -f $k, $(if ($di.label) { $di.label } else { 'Local disk' }); $sub = (@($di.model, $di.kind, $di.fs) | Where-Object { $_ }) -join '  |  '
+  Row 'Capacity' ('{0}  -  {1} used, {2} free' -f (Fmt-Bytes $size), (Fmt-Bytes $used), (Fmt-Bytes $free)) $(if ($free / [math]::Max(1.0, [double]$size) -lt 0.05) { $warn } else { $null })
+  Row 'Health' $(if ($di.health) { $di.health } else { 'unknown' }) $(if ($di.health -eq 'Healthy') { $good } elseif ($di.health) { $warn } else { $null })
+  $rel = Get-ReliabilityFor $k
+  if ($rel) { $bits = @(); if ($rel.temp) { $bits += "$($rel.temp) C" + $(if ($rel.tempMax) { " (max $($rel.tempMax) C)" } else { '' }) }; if ($rel.wear -ne $null) { $bits += "wear $($rel.wear)%" }; if ($rel.hours) { $bits += '{0:N0} h powered on' -f $rel.hours }
+    if ($bits.Count) { Row 'Sensors' ($bits -join ', ') $null }; if ($rel.readErr -or $rel.writeErr) { Row 'Errors' ('{0} read, {1} write (uncorrected)' -f [int]$rel.readErr, [int]$rel.writeErr) $warn } }
+  else { Row 'Sensors' 'run as administrator for temperature and wear' $dim }
+  if ($st) { Row 'Now' ('read {0}/s, write {1}/s, busy {2:N0}%' -f (Fmt-Bytes $st.rd), (Fmt-Bytes $st.wr), $st.busy) $null }
+  if ($script:Peak[$k]) { Row 'Peak' ('read {0}/s, write {1}/s' -f (Fmt-Bytes $script:Peak[$k].rd), (Fmt-Bytes $script:Peak[$k].wr)) $null
+    Row 'Since opened' ('{0} read, {1} written ({2})' -f (Fmt-Bytes $script:Moved[$k].rd), (Fmt-Bytes $script:Moved[$k].wr), (Fmt-Span ((Get-Date) - $script:OpenedAt).TotalSeconds)) $null }
+  $roles = @(); $fh = $script:Fh
+  if ($fh -and $fh.configured) { if ($fh.targetLetter -eq $k) { $roles += 'File History backup drive' } elseif ($fh.sourceLetters -contains $k) { $roles += ('File History protects {0} folder(s) here' -f @($fh.folders | Where-Object { $_ -like "${k}:*" }).Count) } }
+  if ($script:Bz) { $pd = $script:Bz.perDrive | Where-Object { $_ -like "${k}:*" } | Select-Object -First 1; if ($pd) { $roles += ('Backblaze: ' + $pd.Substring(3) + ' left to upload') } }
+  Row 'Backups' $(if ($roles.Count) { $roles -join '; ' } else { 'not covered by File History or Backblaze' }) $(if ($roles.Count) { $null } else { $warn })
+  @{ title = $title; sub = $sub; rows = $rows; bar = $used / [math]::Max(1.0, [double]$size); barText = 'used'; hist = $script:Hist["${k}:"] } }
+function Draw-DriveCard($g, $W, $H) {
+  $k = if ($script:PinNode) { $script:PinNode } else { $script:HoverNode }; if (-not $k -or -not $script:NodeRects[$k]) { return }
+  $info = Get-CardInfo $k; $nr = $script:NodeRects[$k]
+  $rgb = if ($k -eq 'CLOUD') { @(226, 30, 42) } elseif ($script:DriveInfo[$k].isHdd) { @(70, 120, 200) } else { @(60, 180, 160) }; $base = [Drawing.Color]::FromArgb($rgb[0], $rgb[1], $rgb[2])
+  $fT = New-Object Drawing.Font('Segoe UI Semibold', 11); $fS = New-Object Drawing.Font('Segoe UI', 8.5); $fR = New-Object Drawing.Font('Segoe UI', 9)
+  $cw = 360; $lw = 96; $lh = 19; $ch = 58 + $info.rows.Count * $lh + $(if ($info.bar -ne $null) { 26 } else { 0 }) + $(if ($info.hist) { 46 } else { 0 })
+  # beside the node, kept inside the map
+  $x = $nr.Right + 12; if ($x + $cw -gt $W - 4) { $x = $nr.Left - 12 - $cw }; if ($x -lt 4) { $x = [math]::Max(4, $W - $cw - 4) }
+  $y = [math]::Max(4, [math]::Min($nr.Top, $H - $ch - 4))
+  $sh = Round-Rect ($x + 4) ($y + 6) $cw $ch 12; $sb = New-Object Drawing.SolidBrush([Drawing.Color]::FromArgb(110, 0, 0, 0)); $g.FillPath($sb, $sh); $sb.Dispose(); $sh.Dispose()
+  $p = Round-Rect $x $y $cw $ch 12
+  $lg = New-Object Drawing.Drawing2D.LinearGradientBrush((New-Object Drawing.RectangleF($x, $y, $cw, $ch)), [Drawing.Color]::FromArgb(250, 56, 60, 70), [Drawing.Color]::FromArgb(250, 34, 36, 42), 90); $g.FillPath($lg, $p); $lg.Dispose()
+  $g.SetClip($p); $tb = New-Object Drawing.SolidBrush($base); $g.FillRectangle($tb, $x, $y, $cw, 4); $tb.Dispose(); $g.ResetClip()
+  $bp = New-Object Drawing.Pen([Drawing.Color]::FromArgb(200, $base), 1.5); $g.DrawPath($bp, $p); $bp.Dispose(); $p.Dispose()
+  $wB = New-Object Drawing.SolidBrush($fg); $dB = New-Object Drawing.SolidBrush($dim)
+  $g.DrawString($info.title, $fT, $wB, $x + 12, $y + 9); $g.DrawString($info.sub, $fS, $dB, $x + 13, $y + 31)
+  $pinTxt = if ($script:PinNode) { 'pinned - click to close' } else { 'click to pin' }; $ps = $g.MeasureString($pinTxt, $fS); $g.DrawString($pinTxt, $fS, $dB, $x + $cw - $ps.Width - 10, $y + 12)
+  $yy = $y + 52
+  if ($info.bar -ne $null) { $bw = $cw - 24; $tr = Round-Rect ($x + 12) $yy $bw 9 4; $tk = New-Object Drawing.SolidBrush([Drawing.Color]::FromArgb(24, 25, 28)); $g.FillPath($tk, $tr); $tk.Dispose(); $tr.Dispose()
+    $fc = if ($info.barText -eq 'used' -and $info.bar -gt 0.9) { [Drawing.Color]::FromArgb(255, 110, 110) } elseif ($info.barText -eq 'used' -and $info.bar -gt 0.75) { [Drawing.Color]::FromArgb(255, 180, 90) } else { $base }
+    if ($info.bar -gt 0.01) { $fp = Round-Rect ($x + 12) $yy ([math]::Max(8, $bw * [math]::Min(1, $info.bar))) 9 4; $fb = New-Object Drawing.SolidBrush($fc); $g.FillPath($fb, $fp); $fb.Dispose(); $fp.Dispose() }
+    $g.DrawString(('{0:N1}% {1}' -f (100 * $info.bar), $info.barText), $fS, $dB, $x + 12, $yy + 10); $yy += 26 }
+  foreach ($r in $info.rows) { $g.DrawString($r[0], $fR, $dB, $x + 12, $yy)
+    $vb = New-Object Drawing.SolidBrush($(if ($r[2]) { $r[2] } else { $fg })); $sf = New-Object Drawing.StringFormat; $sf.Trimming = 'EllipsisCharacter'; $sf.FormatFlags = 'NoWrap'
+    $g.DrawString([string]$r[1], $fR, $vb, (New-Object Drawing.RectangleF(($x + 12 + $lw), $yy, ($cw - $lw - 24), $lh)), $sf); $vb.Dispose(); $sf.Dispose(); $yy += $lh }
+  if ($info.hist -and $info.hist.Count -gt 1) { $gx = $x + 12; $gw = $cw - 24; $gh = 34; $gy = $yy + 6
+    $gp = New-Object Drawing.Pen([Drawing.Color]::FromArgb(70, 72, 78)); $g.DrawRectangle($gp, $gx, $gy, $gw, $gh); $gp.Dispose()
+    $pts = New-Object 'Collections.Generic.List[Drawing.PointF]'; $h = $info.hist; $start = 180 - $h.Count
+    for ($i = 0; $i -lt $h.Count; $i++) { $pts.Add((New-Object Drawing.PointF(($gx + ($start + $i) * $gw / 179), ($gy + $gh - $h[$i] / 100 * ($gh - 2))))) }
+    $lp = New-Object Drawing.Pen($base, 1.5); $g.DrawLines($lp, $pts.ToArray()); $lp.Dispose(); $g.DrawString('busy %, last 3 min', $fS, $dB, $gx + 3, $gy + 1) }
+  $wB.Dispose(); $dB.Dispose(); $fT.Dispose(); $fS.Dispose(); $fR.Dispose() }
+function Hit-Node($pt) { foreach ($k in @($script:NodeRects.Keys)) { if ($script:NodePos.Contains($k) -and $script:NodeRects[$k].Contains([float]$pt.X, [float]$pt.Y)) { return $k } }; $null }
+$flow.Add_MouseMove({ param($s, $e) $h = Hit-Node $e.Location; if ($h -ne $script:HoverNode) { $script:HoverNode = $h; $flow.Cursor = $(if ($h) { [Windows.Forms.Cursors]::Hand } else { [Windows.Forms.Cursors]::Default }); $flow.Invalidate() } })
+$flow.Add_MouseLeave({ $script:HoverNode = $null; $flow.Invalidate() })
+$flow.Add_MouseClick({ param($s, $e) $h = Hit-Node $e.Location; $script:PinNode = $(if ($h -and $h -ne $script:PinNode) { $h } else { $null }); $flow.Invalidate() })
+
 $flow.Add_Paint({ param($s, $e)
   $g = $e.Graphics; $g.SmoothingMode = 'AntiAlias'; $g.TextRenderingHint = 'ClearTypeGridFit'
   $W = [float]$s.ClientSize.Width; $H = [float]$s.ClientSize.Height; if ($W -lt 200 -or $H -lt 150) { return }
@@ -674,7 +896,7 @@ $flow.Add_Paint({ param($s, $e)
     $tb2 = New-Object Drawing.SolidBrush($col); $g.DrawString($txt, $fSmall, $tb2, $m.X - $sz.Width / 2, $m.Y - $sz.Height / 2); $tb2.Dispose() }
   # ---- drive nodes ----
   foreach ($k in @($script:NodePos.Keys | Where-Object { $_ -ne 'CLOUD' })) {
-    $c = Node-Center $k $W $H; $x = $c.X - $nw / 2; $y = $c.Y - $nh / 2; $st = $script:DStat[$k]; $fr = $script:DFree[$k]
+    $c = Node-Center $k $W $H; $x = $c.X - $nw / 2; $y = $c.Y - $nh / 2; $script:NodeRects[$k] = New-Object Drawing.RectangleF($x, $y, $nw, $nh); $st = $script:DStat[$k]; $fr = $script:DFree[$k]
     $busy = if ($st) { $st.busy } else { 0 }; $di = $script:DriveInfo[$k]; $kind = if ($di) { $di.kind } else { '' }
     $isHdd = [bool]($di -and $di.isHdd); $base = if ($isHdd) { [Drawing.Color]::FromArgb(70, 120, 200) } else { [Drawing.Color]::FromArgb(60, 180, 160) }
     # glow when busy
@@ -709,23 +931,26 @@ $flow.Add_Paint({ param($s, $e)
     if ($st) { $g.DrawString(('R {0}/s  W {1}/s' -f (Fmt-Bytes $st.rd), (Fmt-Bytes $st.wr)), $fSmall, $white, $x + 10 * $sc, $y + $nh - 22 * $sc) } }
   # ---- Backblaze node: white cloud with a red outline and Backblaze's flame (from its installed bzlogo.ico) ----
   if ($script:NodePos.Contains('CLOUD')) {
-  $c = Node-Center 'CLOUD' $W $H; $cw = 160 * $sc; $ch = 100 * $sc; $cx = $c.X - $cw / 2; $cy = $c.Y - $ch / 2 - 10 * $sc
-  $bzRed = [Drawing.Color]::FromArgb(226, 30, 42)
-  $active = $script:Bz -and $script:Bz.state -eq 'transmitting'
+  $c = Node-Center 'CLOUD' $W $H; $cw = 160 * $sc; $ch = 100 * $sc; $cx = $c.X - $cw / 2; $cy = $c.Y - $ch / 2 - 10 * $sc; $script:NodeRects['CLOUD'] = New-Object Drawing.RectangleF($cx, $cy, $cw, $ch)
+  $isBz = ($script:Primary -eq 'backblaze'); $cc = $script:CloudCatalog[$script:Primary].color; $bzRed = [Drawing.Color]::FromArgb($cc[0], $cc[1], $cc[2]); $cst = Get-CloudStatus $script:Primary
+  $active = $(if ($isBz) { $script:Bz -and $script:Bz.state -eq 'transmitting' } else { $cst.state -eq 'syncing' })
   if ($active) { $glowA = [int](45 + 35 * [math]::Sin($script:Phase * 5)); $gpth = New-Object Drawing.Drawing2D.GraphicsPath; $gpth.AddEllipse($cx - 24 * $sc, $cy - 20 * $sc, $cw + 48 * $sc, $ch + 40 * $sc)
     $pgb = New-Object Drawing.Drawing2D.PathGradientBrush($gpth); $pgb.CenterColor = [Drawing.Color]::FromArgb($glowA, $bzRed); $pgb.SurroundColors = @([Drawing.Color]::FromArgb(0, $bzRed)); $g.FillPath($pgb, $gpth); $pgb.Dispose(); $gpth.Dispose() }
   $outer = Cloud-Region $cx $cy $cw $ch (2.8 * $sc); $rb = New-Object Drawing.SolidBrush($bzRed); $g.FillRegion($rb, $outer); $rb.Dispose(); $outer.Dispose()
   $inner = Cloud-Region $cx $cy $cw $ch 0
   $wb = New-Object Drawing.Drawing2D.LinearGradientBrush((New-Object Drawing.RectangleF($cx, $cy, $cw, $ch)), [Drawing.Color]::White, [Drawing.Color]::FromArgb(232, 234, 240), 90); $g.FillRegion($wb, $inner); $wb.Dispose(); $inner.Dispose()
-  if ($script:BzLogo) { $ls = $ch * 0.56; $g.InterpolationMode = 'HighQualityBicubic'; $g.DrawImage($script:BzLogo, [float]($cx + $cw * 0.49 - $ls / 2), [float]($cy + $ch * 0.52 - $ls / 2), [float]$ls, [float]$ls) }
-  $t1 = if ($script:Bz) { 'Backblaze  {0:N1}%' -f $script:Bz.pct } else { 'Backblaze' }; $s1z = $g.MeasureString($t1, $fLab); $g.DrawString($t1, $fLab, $white, $c.X - $s1z.Width / 2, $cy + $ch + 6 * $sc)
-  if ($script:Bz) { $t3 = '{0} left' -f (Fmt-Bytes $script:Bz.left); $s3z = $g.MeasureString($t3, $fSmall); $g.DrawString($t3, $fSmall, $dimB, $c.X - $s3z.Width / 2, $cy + $ch + 6 * $sc + $s1z.Height) } }
+  if ($isBz -and $script:BzLogo) { $ls = $ch * 0.56; $g.InterpolationMode = 'HighQualityBicubic'; $g.DrawImage($script:BzLogo, [float]($cx + $cw * 0.49 - $ls / 2), [float]($cy + $ch * 0.52 - $ls / 2), [float]$ls, [float]$ls) }
+  if (-not $isBz) { $ini = New-Object Drawing.Font('Segoe UI Semibold', [float](22 * $sc)); $ib2 = New-Object Drawing.SolidBrush($bzRed); $is2 = $g.MeasureString($cst.name.Substring(0, 1), $ini); $g.DrawString($cst.name.Substring(0, 1), $ini, $ib2, $cx + $cw * 0.49 - $is2.Width / 2, $cy + $ch * 0.55 - $is2.Height / 2); $ib2.Dispose(); $ini.Dispose() }
+  $t1 = if (-not $isBz) { $cst.name } elseif ($script:Bz) { 'Backblaze  {0:N1}%' -f $script:Bz.pct } else { 'Backblaze' }; $s1z = $g.MeasureString($t1, $fLab); $g.DrawString($t1, $fLab, $white, $c.X - $s1z.Width / 2, $cy + $ch + 6 * $sc)
+  if (-not $isBz) { $t3 = $cst.state; $s3z = $g.MeasureString($t3, $fSmall); $g.DrawString($t3, $fSmall, $dimB, $c.X - $s3z.Width / 2, $cy + $ch + 6 * $sc + $s1z.Height) }
+  elseif ($script:Bz) { $t3 = '{0} left' -f (Fmt-Bytes $script:Bz.left); $s3z = $g.MeasureString($t3, $fSmall); $g.DrawString($t3, $fSmall, $dimB, $c.X - $s3z.Width / 2, $cy + $ch + 6 * $sc + $s1z.Height) } }
   # ---- prospectors: one rides each active flow, hopping from ball to ball ----
   if ($script:ShowProspector) { foreach ($rd in $script:Riders) { Draw-Rider $g $rd $sc } }
   # legend
   $ly = $H - 18; $lx = 8.0
   foreach ($it in @(@('moving', [Drawing.Color]::FromArgb(90, 170, 255)), @('copying', [Drawing.Color]::FromArgb(120, 210, 140)), @('File History', [Drawing.Color]::FromArgb(200, 160, 255)), @('Backblaze upload', [Drawing.Color]::FromArgb(255, 170, 70)))) {
     $lb3 = New-Object Drawing.SolidBrush($it[1]); $g.FillEllipse($lb3, $lx, $ly + 4, 8, 8); $lb3.Dispose(); $g.DrawString($it[0], $font, $dimB, $lx + 11, $ly); $lx += $g.MeasureString($it[0], $font).Width + 26 }
+  Draw-DriveCard $g $W $H
   $white.Dispose(); $dimB.Dispose(); $fSmall.Dispose(); $fBig.Dispose(); $fLab.Dispose() })
 $flow.Add_Resize({ $flow.Invalidate() })
 # preset buttons below the map: each shows a mini picture of its arrangement
@@ -977,30 +1202,34 @@ $form.MainMenuStrip = $menu; $form.Controls.Add($menu)
 
 $timer = New-Object Windows.Forms.Timer; $timer.Interval = 1000; $script:Tick = 0
 $timer.Add_Tick({ $script:Tick++
-  try { Update-Log; Update-Jobs; if ($script:Tick % 5 -eq 1) { Update-Clock }; Update-Activity; if ($script:Tick % 10 -eq 1) { Update-Drives }; if ($script:Tick % 15 -eq 1) { Update-Backups } } catch { $status.Text = "Update error: $($_.Exception.Message)" } })
-$form.Add_Shown({ Load-Layout; Update-Drives; Update-Jobs; Update-Log; Update-Activity; Update-Backups; $timer.Start(); $anim.Start() })
-$form.Add_FormClosing({ if (-not $env:OM_SNAPSHOT -and -not $env:OM_SNAPPRESETS) { Save-Layout } })
-if ($env:OM_SNAPPRESETS) {   # test mode: capture the flow map once per preset, then close
+  try { Update-CloudStats; if ($script:Tick % 5 -eq 0) { $cloudBtn.Invalidate() }; Update-Log; Update-Jobs; if ($script:Tick % 5 -eq 1) { Update-Clock }; Update-Activity; if ($script:Tick % 10 -eq 1) { Update-Drives }; if ($script:Tick % 15 -eq 1) { Update-Backups } } catch { $status.Text = "Update error: $($_.Exception.Message)" } })
+$form.Add_Shown({ Start-CloudWatchers; if ($env:BP_PIN) { $script:PinNode = $env:BP_PIN }; Load-Layout; Update-Drives; Update-Jobs; Update-Log; Update-Activity; Update-Backups; $timer.Start(); $anim.Start() })
+$form.Add_FormClosing({ if (-not $env:BP_SNAPSHOT -and -not $env:BP_SNAPPRESETS) { Save-Layout } })
+if ($env:BP_SNAPPRESETS) {   # test mode: capture the flow map once per preset, then close
   $form.Add_Shown({ Apply-Layout @{} }); $script:SnapList = @($script:Presets.Keys); $script:SnapI = -1
   $pt2 = New-Object Windows.Forms.Timer; $pt2.Interval = 1500
   $pt2.Add_Tick({ $w = $script:Widgets['flow']
-    if ($script:SnapI -ge 0) { $bmp = New-Object Drawing.Bitmap($w.Width, $w.Height); $w.DrawToBitmap($bmp, (New-Object Drawing.Rectangle(0, 0, $w.Width, $w.Height))); $bmp.Save("$($env:OM_SNAPPRESETS)-$($script:SnapList[$script:SnapI]).png"); $bmp.Dispose() }
+    if ($script:SnapI -ge 0) { $bmp = New-Object Drawing.Bitmap($w.Width, $w.Height); $w.DrawToBitmap($bmp, (New-Object Drawing.Rectangle(0, 0, $w.Width, $w.Height))); $bmp.Save("$($env:BP_SNAPPRESETS)-$($script:SnapList[$script:SnapI]).png"); $bmp.Dispose() }
     $script:SnapI++; if ($script:SnapI -ge $script:SnapList.Count) { $pt2.Stop(); $form.Close(); return }; Set-Preset $script:SnapList[$script:SnapI] })
   $form.Add_Shown({ $script:PresetFile = Join-Path $env:TEMP 'om-test-preset.txt'; $pt2.Start() }) }
-if ($env:OM_SNAPSHOT) {   # test mode: default layout, save a picture of the window after a few seconds, then close
+if ($env:BP_SNAPSHOT) {   # test mode: default layout, save a picture of the window after a few seconds, then close
   $form.Add_Shown({ Apply-Layout @{} })
-  if ($env:OM_SNAPACTIONS) { $form.Add_Shown({ Minimize-Widget 'jobs'; Minimize-Widget 'drives'; Close-Widget 'activity'; $fl = $script:Widgets['flow']; $orig = Get-Bounds; $fl.Size = New-Object Drawing.Size(($fl.Width + 300), ($fl.Height + 200)); Resolve-Overlaps $fl $orig }) }
+  if ($env:BP_SNAPACTIONS) { $form.Add_Shown({ Minimize-Widget 'jobs'; Minimize-Widget 'drives'; Close-Widget 'activity'; $fl = $script:Widgets['flow']; $orig = Get-Bounds; $fl.Size = New-Object Drawing.Size(($fl.Width + 300), ($fl.Height + 200)); Resolve-Overlaps $fl $orig }) }
   $snapT = New-Object Windows.Forms.Timer; $snapT.Interval = 9000
   $snapT.Add_Tick({ $snapT.Stop()
-    if ($env:OM_SNAPMENU -and -not $script:MenuOpened) { $script:MenuOpened = $true; foreach ($t in $menu.Items) { if ($t.Text -replace '&', '' -eq $env:OM_SNAPMENU) { $t.ShowDropDown() } }; $snapT.Interval = 1500; $snapT.Start(); return }
-    $b = $form.Bounds; $bmp = New-Object Drawing.Bitmap($b.Width, $b.Height); $gr = [Drawing.Graphics]::FromImage($bmp); $gr.CopyFromScreen($b.Location, [Drawing.Point]::Empty, $b.Size); $gr.Dispose(); $bmp.Save($env:OM_SNAPSHOT); $bmp.Dispose(); $form.Close() })
+    if ($env:BP_SNAPMENU -and -not $script:MenuOpened) { $script:MenuOpened = $true; if ($env:BP_SNAPMENU -eq 'cloud') { Show-CloudMenu }; foreach ($t in $menu.Items) { if ($t.Text -replace '&', '' -eq $env:BP_SNAPMENU) { $t.ShowDropDown() } }; $snapT.Interval = 1500; $snapT.Start(); return }
+    $b = $form.Bounds; $bmp = New-Object Drawing.Bitmap($b.Width, $b.Height); $gr = [Drawing.Graphics]::FromImage($bmp); $gr.CopyFromScreen($b.Location, [Drawing.Point]::Empty, $b.Size); $gr.Dispose(); $bmp.Save($env:BP_SNAPSHOT); $bmp.Dispose(); $form.Close() })
   $form.Add_Shown({ $form.TopMost = $true; $form.Activate(); $snapT.Start() }) }
-if ($env:OM_DRAWTEST) {   # test mode: draw the prospector large at four points of a hop, then exit
+if ($env:BP_DRAWTEST) {   # test mode: draw the prospector large at four points of a hop, then exit
   $bmp = New-Object Drawing.Bitmap(800, 260); $g = [Drawing.Graphics]::FromImage($bmp); $g.SmoothingMode = 'AntiAlias'; $g.Clear([Drawing.Color]::FromArgb(30, 32, 38))
   $i = 0; foreach ($hp in 0.0, 0.25, 0.5, 0.95) { $x = 110 + 190 * $i; $gy = 225
     Fill-Ell $g ([Drawing.Color]::FromArgb(255, 170, 70)) ($x - 18) ($gy) 36 36
     Draw-Prospector $g $x ([float]($gy - 60 * [math]::Sin([math]::PI * $hp))) 4.5 $(if ($i -eq 3) { -1 } else { 1 }) $hp (0.3 * $i); $i++ }
-  $g.Dispose(); $bmp.Save($env:OM_DRAWTEST); $bmp.Dispose(); return }
+  $g.Dispose(); $bmp.Save($env:BP_DRAWTEST); $bmp.Dispose(); return }
 [void]$form.ShowDialog()
+
+
+
+
 
 

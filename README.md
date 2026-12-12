@@ -20,12 +20,17 @@ A desktop dashboard for Windows that shows where your files are, how your backup
 ## Tools
 
 - **Find duplicate files**: compares by contents (SHA-256), keeps the oldest copy, and won't let you recycle every copy.
+- **Find similar photos**: resized, re-saved, rotated and lightly edited copies (and burst shots), with a photo preview. Reads HEIC when Windows' HEIF extension is installed.
 - **Find space hogs**: the biggest folders and files under a folder or a whole drive.
+- **Space map**: a folder or drive drawn as boxes sized by the space each folder and big file uses. Click to zoom in.
 - **Find empty folders**.
 - **Compare folders**: is my backup complete? Shows files missing, different, changed, or only in the backup.
+- **Check File History backup**: compares a random sample of protected files with their newest File History copy, byte for byte, to show the backup really holds usable copies.
 - **Drive health report**: Windows' health status, plus temperature, wear and error counts when run as administrator.
 
 Scans run in the background. Results can be exported to CSV, or sent to the Recycle Bin after a confirmation.
+
+**Right-click** drives, the cloud, folders, files, jobs, log lines, the Backups widget, results and widget titles for the actions that fit each one.
 
 ## Get it
 

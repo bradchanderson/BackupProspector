@@ -5,6 +5,10 @@ Versions are dates (`yyyy.MM.dd`). A second release on the same day gets `.2`, `
 ## Unreleased
 
 ### Added
+- **Find similar photos:** look-alike photos (resized, re-saved, rotated, lightly edited, burst shots) grouped by a 64-bit picture fingerprint, with a preview pane. HEIC works with Windows' HEIF extension.
+- **Space map:** a zoomable treemap of a folder or drive.
+- **Check File History backup:** compares a random sample of protected files with their newest File History copy, byte for byte.
+- **Right-click menus** on drives, the cloud, the flow map, files and folders, jobs, log lines, the Backups widget, results windows, the space map and widget titles.
 - **License:** MIT (`LICENSE`), included in the release zip.
 - **Daily release task:** `build\register-daily-task.ps1` schedules `build\daily-release.ps1`, which releases and pushes only when there are new commits (`build.ps1 -SkipIfUnchanged`).
 - **Flow map:** every drive drawn as a card, animated arrows for moves, copies, File History and online backup, a prospector riding each arrow, and seven arrangements.

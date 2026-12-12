@@ -34,7 +34,7 @@ Every Windows 10 and 11 PC already has Windows PowerShell 5.1 and .NET Framework
      - Backblaze: the XML reports under `C:\ProgramData\Backblaze\bzdata`.
 7. **Flow map.** Node positions are fractions of the map's size. The presets are generated from the drives present. A 50 ms animation timer glides the nodes and moves the arrow balls and prospectors.
 8. **Drive info card.** It's drawn last, on top of the flow map. Hovering hit-tests the node rectangles recorded while painting.
-9. **Tools.** Each scan is a script run in its own `PowerShell` runspace (`BeginInvoke`), so the UI never blocks. Results come back as row hashtables and open in a shared results window. Recycling uses `SHFileOperation` with `FOF_ALLOWUNDO | FOF_WANTNUKEWARNING`.
+9. **Tools.** Each scan is a script run in its own `PowerShell` runspace (`BeginInvoke`), so the UI never blocks. Results come back as row hashtables and open in a shared results window. Recycling uses `SHFileOperation` with `FOF_ALLOWUNDO | FOF_WANTNUKEWARNING`. Photo fingerprints come from the C# class `BPImg`: Windows' imaging codecs (WPF) decode each photo at 32x32 (JPEG decodes at 1/8 scale), EXIF orientation is applied, and a 64-bit difference hash is grouped with union-find by Hamming distance. The space map is a squarified treemap laid out once per folder and window size.
 10. **Menus**, then the themed tables and scrollbars (`OmList`, `OmScrollBar`), then test modes.
 
 ## Test modes (environment variables)
@@ -43,9 +43,10 @@ Every Windows 10 and 11 PC already has Windows PowerShell 5.1 and .NET Framework
 |---|---|
 | `BP_SNAPSHOT=<png>` | Default layout; saves a screenshot after a few seconds, then exits. |
 | `BP_SNAPMENU=<File\|View\|…\|cloud>` | With `BP_SNAPSHOT`: opens that menu first. |
+| `BP_SNAPMENU=ctx:<letter>` | With `BP_SNAPSHOT`, opens that drive's right-click menu before the picture. |
 | `BP_PIN=<letter\|CLOUD>` | Pins that node's info card. |
 | `BP_SNAPPRESETS=<prefix>` | Saves one picture of the flow map per arrangement. |
-| `BP_TOOLTEST=<prefix>` + `BP_TOOLARGS="tool\|folder[\|folder2];…"` | Runs Tools scans in turn (`dupes`, `hogs`, `empty`, `compare`, `health`) and saves each results window and a row dump. |
+| `BP_TOOLTEST=<prefix>` + `BP_TOOLARGS="tool\|folder[\|folder2];…"` | Runs Tools scans in turn (`dupes`, `similar`, `hogs`, `map`, `empty`, `compare`, `health`, and `fhcheck|<sample size>`) and saves each results window and a row dump. |
 | `BP_DRAWTEST=<png>` | Draws the prospector large at four points of a hop. |
 | `BP_HOME=<folder>` | Uses another data folder, for example to test with fresh settings. |
 

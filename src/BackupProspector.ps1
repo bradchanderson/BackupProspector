@@ -413,7 +413,7 @@ foreach ($d in $script:Letters) { $v = Get-Volume -DriveLetter $d -ErrorAction S
   $lab = New-Label ("{0}:  {1}" -f $d, $(if ($v.FileSystemLabel) { $v.FileSystemLabel } else { 'Local disk' })) $null; $lab.Margin = '0,6,6,0'
   $pb = New-Object Windows.Forms.ProgressBar; $pb.Dock = 'Top'; $pb.Maximum = 1000; $pb.Height = 18; $pb.Margin = '4,6,4,4'
   $free = New-Label '' $null; $free.ForeColor = $dim; $free.Margin = '6,6,0,0'
-  $drives.Controls.AddRange(@($lab, $pb, $free)); $script:DriveBars[$d] = @($pb, $free) }
+  $lab.Tag = $d; $pb.Tag = $d; $free.Tag = $d; $drives.Controls.AddRange(@($lab, $pb, $free)); $script:DriveBars[$d] = @($pb, $free) }
 [void](New-Widget 'drives' 'Drives' $drives)
 
 # ---------- widget: backups (File History + Backblaze) ----------
@@ -451,7 +451,7 @@ function Get-FhInfo {
   $tcat = if ($tRoot) { Join-Path $tRoot 'Configuration' }; $tLast = $null
   if ($tcat -and (Test-Path $tcat)) { $tLast = Get-ChildItem $tcat -Filter 'Catalog*.edb' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1 -ExpandProperty LastWriteTime }
   @{ configured = $true; enabled = ([string]$c.DPStatus -eq 'ENABLED'); target = $tUrl; targetName = [string]$c.Target.TargetName; targetRoot = $tRoot
-     targetLetter = $(if ($tUrl -match '^([A-Za-z]):') { $Matches[1].ToUpper() }); everySec = [int]$c.DPFrequency; folders = $folders
+     targetLetter = $(if ($tUrl -match '^([A-Za-z]):') { $Matches[1].ToUpper() }); everySec = [int]$c.DPFrequency; folders = $folders; excl = $excl
      sourceLetters = @($folders | Where-Object { $_ -match '^([A-Za-z]):' } | ForEach-Object { $_.Substring(0, 1).ToUpper() } | Select-Object -Unique)
      lastActivity = $(if ($tLast -and (-not $last -or $tLast -gt $last)) { $tLast } else { $last }); targetPresent = [bool]($tUrl -and (Test-Path $tUrl)) } }
 $script:BzSamples = New-Object Collections.Generic.List[object]
@@ -584,7 +584,7 @@ function Update-Log {
       if ($c[0] -match '^(status|act|action)$') { continue }   # header row
       if ($c.Count -ge 3) { $row = @($c[0], $c[1], $c[2]) }
       elseif ($c.Count -eq 2) { $row = @($c[0], $c[1], '') } else { $row = @('log', $l, '') }
-      $new.Add(@([IO.Path]::GetFileName($name), $row))
+      $new.Add(@([IO.Path]::GetFileName($name), $row, $(if ([IO.Path]::IsPathRooted($name)) { $name } else { Join-Path $script:Root $name })))
       if (-not $live) { continue }   # flow map: only entries that arrive while the monitor is open (not history read at startup)
       $sd = if ($row[1] -match '^([A-Za-z]):') { $Matches[1].ToUpper() }; $dd = if ($row[2] -match '^([A-Za-z]):') { $Matches[1].ToUpper() }
       if ($row[0] -match 'move|copy|restore' -and $sd -and $dd -and $sd -ne $dd) { Add-Flow $sd $dd $(if ($row[0] -match 'copy') { 'copying' } else { 'moving' }) $(if ($row[0] -match 'copy') { [Drawing.Color]::FromArgb(120, 210, 140) } else { [Drawing.Color]::FromArgb(90, 170, 255) }) }
@@ -595,7 +595,7 @@ function Update-Log {
   $log.BeginUpdate()
   foreach ($x in $take) { $row = $x[1]; if ($onlyErr.Checked -and $row[0] -notmatch 'error') { continue }
     $it = New-Object Windows.Forms.ListViewItem((Get-Date).ToString('HH:mm:ss')); [void]$it.SubItems.Add($x[0]); [void]$it.SubItems.Add($row[0]); [void]$it.SubItems.Add($row[1]); [void]$it.SubItems.Add($row[2])
-    $it.ForeColor = Color-For $row[0]; [void]$log.Items.Add($it) }
+    $it.ForeColor = Color-For $row[0]; $it.Tag = $x[2]; [void]$log.Items.Add($it) }
   while ($log.Items.Count -gt 3000) { $log.Items.RemoveAt(0) }
   $log.EndUpdate()
   if ($follow.Checked -and $log.Items.Count) { $log.EnsureVisible($log.Items.Count - 1) }
@@ -614,7 +614,7 @@ function Update-Jobs {
     $age = (Get-Date) - $f.LastWriteTime
     $state = if ($done) { 'done' } elseif ($age.TotalMinutes -gt 30) { 'idle' } else { 'running' }
     $it = New-Object Windows.Forms.ListViewItem($name); [void]$it.SubItems.Add($(if ($done) { '100%' } elseif ($pct -ne $null) { '{0:N0}%' -f $pct } else { '...' }))
-    [void]$it.SubItems.Add($f.LastWriteTime.ToString('HH:mm:ss')); [void]$it.SubItems.Add($t)
+    [void]$it.SubItems.Add($f.LastWriteTime.ToString('HH:mm:ss')); [void]$it.SubItems.Add($t); $it.Tag = $f.FullName
     $it.ForeColor = switch ($state) { 'done' { [Drawing.Color]::FromArgb(120, 210, 140) } 'idle' { $dim } default { $accent } }
     [void]$jobs.Items.Add($it)
     if (-not $current -and $state -eq 'running') { $current = @{ name = $name; text = $t; pct = $pct; rate = $rate; a = $(if ($pct -ne $null) { $a } else { 0 }); b = $(if ($pct -ne $null) { $b } else { 0 }) } }
@@ -853,7 +853,7 @@ function Draw-DriveCard($g, $W, $H) {
 function Hit-Node($pt) { foreach ($k in @($script:NodeRects.Keys)) { if ($script:NodePos.Contains($k) -and $script:NodeRects[$k].Contains([float]$pt.X, [float]$pt.Y)) { return $k } }; $null }
 $flow.Add_MouseMove({ param($s, $e) $h = Hit-Node $e.Location; if ($h -ne $script:HoverNode) { $script:HoverNode = $h; $flow.Cursor = $(if ($h) { [Windows.Forms.Cursors]::Hand } else { [Windows.Forms.Cursors]::Default }); $flow.Invalidate() } })
 $flow.Add_MouseLeave({ $script:HoverNode = $null; $flow.Invalidate() })
-$flow.Add_MouseClick({ param($s, $e) $h = Hit-Node $e.Location; $script:PinNode = $(if ($h -and $h -ne $script:PinNode) { $h } else { $null }); $flow.Invalidate() })
+$flow.Add_MouseClick({ param($s, $e) if ($e.Button -ne 'Left') { return }; $h = Hit-Node $e.Location; $script:PinNode = $(if ($h -and $h -ne $script:PinNode) { $h } else { $null }); $flow.Invalidate() })
 
 $flow.Add_Paint({ param($s, $e)
   $g = $e.Graphics; $g.SmoothingMode = 'AntiAlias'; $g.TextRenderingHint = 'ClearTypeGridFit'
@@ -1008,6 +1008,53 @@ public static class BPShell {
     var op = new SHFILEOPSTRUCT(); op.hwnd = owner; op.wFunc = 3; op.pFrom = string.Join("\0", paths) + "\0\0"; op.fFlags = 0x40 | 0x10 | 0x4000;
     int r = SHFileOperation(ref op); return op.fAnyOperationsAborted ? -1 : r; } }
 '@
+# Photos: a 64-bit difference hash per picture (similar pictures differ in few bits) and preview thumbnails. Decoding goes
+# through Windows' imaging codecs at reduced size (JPEG decodes at 1/8 scale), so it is fast and reads HEIC when Windows'
+# HEIF extension is installed. EXIF orientation is applied, so a rotated copy still matches.
+$script:ImgReady = $false
+try { Add-Type -AssemblyName PresentationCore, WindowsBase, System.Xaml
+  Add-Type -ReferencedAssemblies @([Windows.Media.Imaging.BitmapImage].Assembly.Location, [Windows.Threading.Dispatcher].Assembly.Location, [System.Xaml.XamlType].Assembly.Location, 'System.Drawing') -TypeDefinition @'
+using System; using System.IO; using System.Threading.Tasks; using System.Windows.Media; using System.Windows.Media.Imaging;
+public static class BPImg {
+  static int Orient(BitmapFrame fr) { try { var md = fr.Metadata as BitmapMetadata; if (md != null) { object o = md.GetQuery("System.Photo.Orientation"); if (o != null) { int v = Convert.ToInt32(o); if (v >= 1 && v <= 8) return v; } } } catch {} return 1; }
+  static BitmapFrame Frame(byte[] bytes) { return BitmapDecoder.Create(new MemoryStream(bytes), BitmapCreateOptions.DelayCreation | BitmapCreateOptions.IgnoreColorProfile, BitmapCacheOption.None).Frames[0]; }
+  static BitmapSource Decode(byte[] bytes, int pw, int ph) { var bi = new BitmapImage(); bi.BeginInit(); bi.CacheOption = BitmapCacheOption.OnLoad; bi.CreateOptions = BitmapCreateOptions.IgnoreColorProfile;
+    bi.StreamSource = new MemoryStream(bytes); if (pw > 0) bi.DecodePixelWidth = pw; if (ph > 0) bi.DecodePixelHeight = ph; bi.EndInit(); bi.Freeze(); return bi; }
+  public static int Bits(long v) { ulong x = (ulong)v; x = x - ((x >> 1) & 0x5555555555555555UL); x = (x & 0x3333333333333333UL) + ((x >> 2) & 0x3333333333333333UL); x = (x + (x >> 4)) & 0x0F0F0F0F0F0F0F0FUL; return (int)((x * 0x0101010101010101UL) >> 56); }
+  public static long DHash(string path, out int w, out int h) {
+    byte[] bytes = File.ReadAllBytes(path); var fr = Frame(bytes); w = fr.PixelWidth; h = fr.PixelHeight; int o = Orient(fr); if (o >= 5) { int t = w; w = h; h = t; }
+    var gray = new FormatConvertedBitmap(Decode(bytes, 32, 32), PixelFormats.Gray8, null, 0); int gw = gray.PixelWidth, gh = gray.PixelHeight;
+    int stride = (gw + 3) & ~3; var px = new byte[stride * gh]; gray.CopyPixels(px, stride, 0);
+    var s = new int[32, 32]; for (int y = 0; y < 32; y++) for (int x = 0; x < 32; x++) s[x, y] = px[(y * gh / 32) * stride + x * gw / 32];
+    var d = new int[32, 32];   // as displayed: EXIF orientation applied
+    for (int y = 0; y < 32; y++) for (int x = 0; x < 32; x++) { int v;
+      switch (o) { case 2: v = s[31 - x, y]; break; case 3: v = s[31 - x, 31 - y]; break; case 4: v = s[x, 31 - y]; break; case 5: v = s[y, x]; break;
+        case 6: v = s[y, 31 - x]; break; case 7: v = s[31 - y, 31 - x]; break; case 8: v = s[31 - y, x]; break; default: v = s[x, y]; break; } d[x, y] = v; }
+    var c = new int[9, 8];
+    for (int cy = 0; cy < 8; cy++) for (int cx = 0; cx < 9; cx++) { int x0 = cx * 32 / 9, x1 = (cx + 1) * 32 / 9, sum = 0, n = 0; for (int y = cy * 4; y < cy * 4 + 4; y++) for (int x = x0; x < x1; x++) { sum += d[x, y]; n++; } c[cx, cy] = n > 0 ? sum / n : 0; }
+    long hash = 0; int bit = 0; for (int y = 0; y < 8; y++) for (int x = 0; x < 8; x++) { if (c[x, y] > c[x + 1, y]) hash |= 1L << bit; bit++; }
+    return hash; }
+  // hashes many files in parallel; w[i] = -1 when a file cannot be decoded
+  public static void HashMany(string[] paths, long[] hash, int[] w, int[] h, int threads) {
+    Parallel.For(0, paths.Length, new ParallelOptions { MaxDegreeOfParallelism = threads }, i => { try { int a, b; hash[i] = DHash(paths[i], out a, out b); w[i] = a; h[i] = b; } catch { w[i] = -1; } }); }
+  static int Find(int[] p, int x) { while (p[x] != x) { p[x] = p[p[x]]; x = p[x]; } return x; }
+  // groups pictures whose hashes differ in at most maxDist of 64 bits; returns a group id per picture (-1 = skipped)
+  public static int[] Group(long[] hash, bool[] ok, int maxDist) {
+    int n = hash.Length; var p = new int[n]; for (int i = 0; i < n; i++) p[i] = i;
+    for (int i = 0; i < n; i++) { if (!ok[i]) continue; long a = hash[i];
+      for (int j = i + 1; j < n; j++) { if (ok[j] && Bits(a ^ hash[j]) <= maxDist) { int ri = Find(p, i), rj = Find(p, j); if (ri != rj) p[rj] = ri; } } }
+    var r = new int[n]; for (int i = 0; i < n; i++) r[i] = ok[i] ? Find(p, i) : -1; return r; }
+  public static System.Drawing.Bitmap Thumb(string path, int max) {
+    byte[] bytes = File.ReadAllBytes(path); var fr = Frame(bytes); int o = Orient(fr);
+    BitmapSource b = fr.PixelWidth >= fr.PixelHeight ? Decode(bytes, Math.Min(max, fr.PixelWidth), 0) : Decode(bytes, 0, Math.Min(max, fr.PixelHeight));
+    var enc = new BmpBitmapEncoder(); enc.Frames.Add(BitmapFrame.Create(b)); var ms = new MemoryStream(); enc.Save(ms); ms.Position = 0;
+    System.Drawing.Bitmap copy; using (var tmp = new System.Drawing.Bitmap(ms)) { copy = new System.Drawing.Bitmap(tmp); }
+    System.Drawing.RotateFlipType rf = System.Drawing.RotateFlipType.RotateNoneFlipNone;
+    switch (o) { case 2: rf = System.Drawing.RotateFlipType.RotateNoneFlipX; break; case 3: rf = System.Drawing.RotateFlipType.Rotate180FlipNone; break; case 4: rf = System.Drawing.RotateFlipType.RotateNoneFlipY; break;
+      case 5: rf = System.Drawing.RotateFlipType.Rotate90FlipX; break; case 6: rf = System.Drawing.RotateFlipType.Rotate90FlipNone; break; case 7: rf = System.Drawing.RotateFlipType.Rotate270FlipX; break; case 8: rf = System.Drawing.RotateFlipType.Rotate270FlipNone; break; }
+    copy.RotateFlip(rf); return copy; }
+}
+'@; $script:ImgReady = $true } catch { }
 $script:ToolCommon = @'
 param($prog)
 $script:sw = [Diagnostics.Stopwatch]::StartNew()
@@ -1086,6 +1133,85 @@ foreach ($k in $a.Keys) { if (-not $seen[$k]) { $miss++; $rows.Add((Row @('Missi
 P ("DONE {0:N0} match, {1:N0} missing, {2:N0} different" -f $match, $miss, ($diff + $newer)) -Now
 @{ title = 'Compare folders'; columns = @(@('Result', 150), @('File (relative)', 520), @('Original', 90), @('Backup', 90)); rows = @($rows | Sort-Object { $_.cells[0] }); recycle = $true
    summary = ("Original: {0}  Backup: {1}`r`n{2:N0} files match (same size and time), {3:N0} missing from the backup, {4:N0} different size, {5:N0} changed since the backup, {6:N0} only in the backup." -f $src, $dst, $match, $miss, $diff, $newer, $extra) }
+'@
+  similar = @'
+param($prog, $roots, [int]$maxDist)
+$ext = @{ '.jpg' = 1; '.jpeg' = 1; '.jfif' = 1; '.png' = 1; '.bmp' = 1; '.gif' = 1; '.tif' = 1; '.tiff' = 1; '.heic' = 1; '.heif' = 1; '.webp' = 1 }
+$list = New-Object Collections.Generic.List[object]; $n = 0
+foreach ($r in $roots) { foreach ($f in (Walk $r)) { $n++; if ($f.Length -ge 20KB -and $ext.ContainsKey($f.Extension.ToLower())) { $list.Add($f) }; P ("0/1 looking for photos: {0:N0} files, {1:N0} photos" -f $n, $list.Count) } }
+$cnt = $list.Count; $hash = New-Object long[] $cnt; $w = New-Object int[] $cnt; $h = New-Object int[] $cnt; $threads = [int][math]::Max(2, [Environment]::ProcessorCount / 2)
+for ($i = 0; $i -lt $cnt; $i += 128) { $k = [math]::Min(128, $cnt - $i); $paths = [string[]]@(for ($j = 0; $j -lt $k; $j++) { $list[$i + $j].FullName })
+  $hh = New-Object long[] $k; $ww = New-Object int[] $k; $he = New-Object int[] $k; [BPImg]::HashMany($paths, $hh, $ww, $he, $threads)
+  [Array]::Copy($hh, 0, $hash, $i, $k); [Array]::Copy($ww, 0, $w, $i, $k); [Array]::Copy($he, 0, $h, $i, $k); P ("{0}/{1} reading photos" -f ($i + $k), $cnt) }
+$ok = New-Object bool[] $cnt; $bad = 0; for ($i = 0; $i -lt $cnt; $i++) { $ok[$i] = ($w[$i] -gt 0 -and $hash[$i] -ne 0 -and $hash[$i] -ne -1); if ($w[$i] -le 0) { $bad++ } }
+P ("{0}/{0} comparing photos" -f $cnt) -Now
+$gid = [BPImg]::Group($hash, $ok, $maxDist); $groups = @{}
+for ($i = 0; $i -lt $cnt; $i++) { if ($gid[$i] -ge 0) { $g = $groups[$gid[$i]]; if ($null -eq $g) { $g = New-Object Collections.Generic.List[int]; $groups[$gid[$i]] = $g }; $g.Add($i) } }
+$sets = foreach ($g in $groups.Values) { if ($g.Count -lt 2) { continue }; $idx = @($g | Sort-Object { - ([double]$w[$_] * $h[$_]) }, { - $list[$_].Length }); $x = 0.0; foreach ($j in ($idx | Select-Object -Skip 1)) { $x += $list[$j].Length }; , @{ idx = $idx; extra = $x } }
+$rows = New-Object Collections.Generic.List[object]; $gi = 0; $waste = 0.0; $extra = 0
+foreach ($s in (@($sets) | Sort-Object { - $_.extra })) { $gi++; $keep = $s.idx[0]
+  foreach ($j in $s.idx) { $f = $list[$j]; $d = [BPImg]::Bits($hash[$j] -bxor $hash[$keep]); if ($j -ne $keep) { $waste += $f.Length; $extra++ }
+    $diff = if ($j -eq $keep) { '' } elseif ($d -eq 0 -and $f.Length -eq $list[$keep].Length) { 'identical' } elseif ($d -eq 0) { 'same picture' } else { "$d of 64 differ" }
+    $rows.Add((Row @($gi, $(if ($j -eq $keep) { 'keep (largest)' } else { 'similar' }), $diff, $f.FullName, ('{0} x {1}' -f $w[$j], $h[$j]), (FmtB $f.Length), $f.LastWriteTime.ToString('yyyy-MM-dd HH:mm')) $f.FullName $f.Length $false $true $gi)) } }
+P ("DONE {0:N0} groups of similar photos, {1:N0} extra ({2})" -f $gi, $extra, (FmtB $waste)) -Now
+@{ title = 'Similar photos'; columns = @(@('Group', 60), @('Role', 100), @('Difference', 110), @('Path', 430), @('Pixels', 100), @('Size', 80), @('Modified', 120)); rows = $rows; recycle = $true; dupes = $true; preview = $true
+   summary = ("{0:N0} files looked at, {1:N0} photos compared{2}. {3:N0} groups of look-alike photos (resized, re-saved or rotated copies, and burst shots), {4:N0} extra photos using {5}. The largest photo in each group is marked keep. Nothing is checked: select a row to see it, then tick what to recycle." -f $n, ($cnt - $bad), $(if ($bad) { " ({0:N0} could not be read; HEIC photos need Windows' HEIF Image Extension)" -f $bad } else { '' }), $gi, $extra, (FmtB $waste)) }
+'@
+  fhcheck = @'
+param($prog, $roots, $opt)
+# File History keeps each copy as "<name> (yyyy_MM_dd HH_mm_ss UTC)<ext>" under Data\<drive letter>\<path>; long paths go to Data\$OF under numeric names
+$data = $opt.data; $excl = @($opt.excl | Where-Object { $_ } | ForEach-Object { [IO.Path]::GetFullPath($_).TrimEnd('\') + '\' }); $want = [int]$opt.sample
+$skip = 0x1000 -bor 0x40000 -bor 0x400000   # offline and cloud-placeholder files (not on this PC)
+$rnd = New-Object Random; $pick = New-Object Collections.Generic.List[object]; $n = 0
+foreach ($r in $roots) { if (-not (Test-Path -LiteralPath $r)) { continue }
+  foreach ($f in (Walk $r)) { $p = $f.FullName; $x = $false; foreach ($e in $excl) { if ($p.StartsWith($e, [StringComparison]::OrdinalIgnoreCase)) { $x = $true; break } }
+    if ($x -or ([int]$f.Attributes -band $skip)) { continue }
+    $n++; if ($pick.Count -lt $want) { $pick.Add($f) } else { $j = $rnd.Next($n); if ($j -lt $want) { $pick[$j] = $f } }   # an even random sample of every protected file
+    P ("0/1 listing protected files: {0:N0}" -f $n) } }
+$re = New-Object Text.RegularExpressions.Regex(' \((\d{4})_(\d\d)_(\d\d) (\d\d)_(\d\d)_(\d\d) UTC\)'); $dirs = @{}
+function Versions($dir) { if (-not $dirs.ContainsKey($dir)) { $m = @{}
+    try { foreach ($v in [IO.Directory]::EnumerateFiles($dir)) { $nm = [IO.Path]::GetFileName($v); $mm = $re.Match($nm); if (-not $mm.Success) { continue }
+        $g = $mm.Groups; $t = New-Object DateTime([int]$g[1].Value, [int]$g[2].Value, [int]$g[3].Value, [int]$g[4].Value, [int]$g[5].Value, [int]$g[6].Value, [DateTimeKind]::Utc)
+        $orig = $nm.Remove($mm.Index, $mm.Length); if (-not $m[$orig] -or $m[$orig].t -lt $t) { $m[$orig] = @{ p = $v; t = $t; c = 1 + [int]$m[$orig].c } } elseif ($m[$orig]) { $m[$orig].c++ } } } catch {}
+    $dirs[$dir] = $m }; $dirs[$dir] }
+$sha = [Security.Cryptography.SHA256]::Create(); $buf = New-Object byte[] 16MB
+function Get-Sig([string]$p, [long]$len) { $fs = [IO.File]::Open($p, 'Open', 'Read', 'ReadWrite, Delete')
+  try { if ($len -le 1GB) { [BitConverter]::ToString($sha.ComputeHash($fs)) } else { $k = $fs.Read($buf, 0, $buf.Length); $a = [BitConverter]::ToString($sha.ComputeHash($buf, 0, $k)); $fs.Position = $len - $buf.Length; $k = $fs.Read($buf, 0, $buf.Length); $a + [BitConverter]::ToString($sha.ComputeHash($buf, 0, $k)) } } finally { $fs.Dispose() } }
+$of = $null
+$label = [ordered]@{ diff = 'DIFFERENT - copy does not match'; missing = 'MISSING from the backup'; unread = 'Could not read'; notyet = 'Not backed up yet'; changed = 'Changed since its last copy'; ok = 'OK - copy matches' }
+$cnt = @{}; foreach ($k in $label.Keys) { $cnt[$k] = 0 }; $rows = New-Object Collections.Generic.List[object]; $i = 0
+foreach ($f in $pick) { $i++; P ("{0}/{1} checking backup copies" -f $i, $pick.Count); $res = 'unread'; $copy = ''; $versions = 0
+  try { $dn = $f.DirectoryName; $v = (Versions (Join-Path $data ($dn.Substring(0, 1) + $dn.Substring(2))))[$f.Name]
+    if ($v) { $copy = $v.p; $versions = $v.c
+      if ($f.LastWriteTimeUtc -gt $v.t.AddSeconds(2)) { $res = 'changed' }
+      else { $bl = (New-Object IO.FileInfo($v.p)).Length; $res = $(if ($bl -ne $f.Length) { 'diff' } elseif ((Get-Sig $v.p $bl) -eq (Get-Sig $f.FullName $f.Length)) { 'ok' } else { 'diff' }) } }
+    else { if ($null -eq $of) { $of = @{}; $od = Join-Path $data '$OF'; if (Test-Path -LiteralPath $od) { foreach ($c in (Walk $od)) { $l = $c.Length; if (-not $of[$l]) { $of[$l] = New-Object Collections.Generic.List[string] }; $of[$l].Add($c.FullName) } } }
+      $mine = $null; foreach ($c in @($of[$f.Length])) { if (-not $c -or [IO.Path]::GetExtension($c) -ne $f.Extension) { continue }; if (-not $mine) { $mine = Get-Sig $f.FullName $f.Length }; if ((Get-Sig $c $f.Length) -eq $mine) { $copy = "$c (long-path folder)"; $versions = 1; $res = 'ok'; break } }
+      if ($res -ne 'ok') { $res = $(if ($opt.since -and $f.LastWriteTime -gt $opt.since) { 'notyet' } else { 'missing' }) } } }
+  catch { $res = 'unread'; $copy = $_.Exception.Message }
+  $cnt[$res]++; $rows.Add((Row @($label[$res], $f.FullName, (FmtB $f.Length), $f.LastWriteTime.ToString('yyyy-MM-dd HH:mm'), $(if ($versions) { $versions } else { '' }), $copy) $f.FullName $f.Length $false $false (@($label.Keys).IndexOf($res)))) }
+P ("DONE {0:N0} checked: {1:N0} OK, {2:N0} missing, {3:N0} different" -f $pick.Count, $cnt.ok, $cnt.missing, $cnt.diff) -Now
+$note = if ($opt.running) { ' File History is backing up right now, so files it has not reached yet show as missing: check again after it finishes.' } else { '' }
+@{ title = 'Backup check'; columns = @(@('Result', 210), @('File', 470), @('Size', 80), @('Modified', 120), @('Copies', 60), @('Backup copy', 420)); rows = @($rows | Sort-Object { $_.group }, { $_.path }); recycle = $false
+   summary = ("Checked {0:N0} files picked at random from {1:N0} files File History protects. {2:N0} match their newest backup copy exactly (SHA-256), {3:N0} changed after their last copy (an older copy exists), {4:N0} are newer than the last backup, {5:N0} are missing, {6:N0} do not match, {7:N0} could not be read. Run it again for another sample.{8}" -f $pick.Count, $n, $cnt.ok, $cnt.changed, $cnt.notyet, $cnt.missing, $cnt.diff, $cnt.unread, $note) }
+'@
+  map = @'
+param($prog, $roots)
+# folder tree with sizes; files of 50 MB or more get their own box, smaller ones are lumped per folder; tiny folders are not kept in detail
+$script:n = 0; $script:sum = 0.0
+function Scan([IO.DirectoryInfo]$d) {
+  $node = @{ n = $d.Name; p = $d.FullName; s = 0.0; t = 'dir'; f = 0; k = New-Object Collections.Generic.List[object] }; $small = 0.0; $sc = 0
+  try { foreach ($f in $d.EnumerateFiles()) { $script:n++; $script:sum += $f.Length; $node.f++
+      if ($f.Length -ge 50MB) { $node.k.Add(@{ n = $f.Name; p = $f.FullName; s = [double]$f.Length; t = 'file'; k = $null }) } else { $small += $f.Length; $sc++ } } } catch {}
+  P ("0/1 measuring: {0:N0} files, {1}" -f $script:n, (FmtB $script:sum))
+  try { foreach ($s in $d.EnumerateDirectories()) { if ($s.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }; $c = Scan $s; if ($c.s -gt 0) { $node.k.Add($c) } } } catch {}
+  if ($small -gt 0) { $node.k.Add(@{ n = $(if ($sc -eq 1) { '1 small file' } else { "$sc small files" }); p = $d.FullName; s = $small; t = 'files'; k = $null }) }
+  foreach ($c in $node.k) { $node.s += $c.s }
+  if ($node.s -lt 2MB) { $node.k = $null }
+  $node }
+$root = Scan (New-Object IO.DirectoryInfo($roots[0])); $root.n = $roots[0]
+P ("DONE {0:N0} files, {1}" -f $script:n, (FmtB $script:sum)) -Now
+@{ title = 'Space map'; map = $root; rows = @(); summary = ('{0:N0} files, {1}' -f $script:n, (FmtB $script:sum)) }
 '@ }
 $script:ToolRun = $null
 function Pick-Folder([string]$why) { $d = New-Object Windows.Forms.FolderBrowserDialog; $d.Description = $why; $d.ShowNewFolderButton = $false; if ($d.ShowDialog($form) -eq 'OK') { $d.SelectedPath } }
@@ -1102,7 +1228,18 @@ function Check-Tool { $t = $script:ToolRun; if (-not $t -or -not $t.handle.IsCom
   try { $out = $t.ps.EndInvoke($t.handle); $err = @($t.ps.Streams.Error) } catch { $out = $null; $err = @($_) } finally { $t.ps.Dispose() }
   $res = @($out | Where-Object { $_ -is [hashtable] -and $_.ContainsKey('rows') }) | Select-Object -Last 1
   if (-not $res) { $msg = if ($err.Count) { $err[0].ToString() } else { 'it was cancelled or returned nothing' }; Set-Content $t.prog "DONE stopped: $msg" -Encoding UTF8; $status.Text = "$($t.label) stopped: $msg"; return }
-  $status.Text = '{0} finished in {1}' -f $t.label, (Fmt-Span ((Get-Date) - $t.started).TotalSeconds); Show-Results $res }
+  $status.Text = '{0} finished in {1}' -f $t.label, (Fmt-Span ((Get-Date) - $t.started).TotalSeconds); if ($res.map) { Show-SpaceMap $res } else { Show-Results $res } }
+function Start-Dupes([string]$r) { $mb = [Microsoft.VisualBasic.Interaction]::InputBox('Ignore files smaller than how many MB? (0 = check every file)', 'Find duplicate files', '1'); if ($mb -eq '') { return }
+  Start-Tool 'dupes' 'Find duplicate files' @($r) ([long]([double]$mb * 1MB)) }
+function Start-Similar([string]$r) { if (-not $script:ImgReady) { Show-Info 'Find similar photos' 'Windows'' imaging components could not be loaded, so photos cannot be compared on this PC.'; return }
+  $lv = [Microsoft.VisualBasic.Interaction]::InputBox("How alike must photos be?`r`n`r`n1 = nearly identical (resized or re-saved copies)`r`n2 = similar (also small edits and crops) - recommended`r`n3 = loosely similar (also burst shots; check before recycling)", 'Find similar photos', '2'); if ($lv -eq '') { return }
+  Start-Tool 'similar' 'Find similar photos' @($r) $(switch ($lv.Trim()) { '1' { 4 } '3' { 12 } default { 8 } }) }
+function Start-SpaceMap([string]$r) { Start-Tool 'map' 'Space map' @($r) $null }
+function Start-FhCheck([int]$sample = 0) { $fh = Get-FhInfo
+  if (-not $fh.configured) { Show-Info 'Check File History backup' 'File History is not set up on this PC.'; return }
+  if (-not $fh.targetPresent) { Show-Info 'Check File History backup' "File History's backup drive ($($fh.target)) is not connected."; return }
+  if (-not $sample) { $k = [Microsoft.VisualBasic.Interaction]::InputBox("How many files should be checked? They are picked at random from everything File History protects, and each is compared with its newest backup copy byte for byte.", 'Check File History backup', '200'); if ($k -eq '') { return }; $sample = [math]::Max(1, [int]$k) }
+  Start-Tool 'fhcheck' 'Backup check' @($fh.folders) @{ data = (Join-Path $fh.targetRoot 'Data'); excl = @($fh.excl); sample = $sample; since = $fh.lastActivity; running = [bool](Get-Process fhmanagew -ErrorAction SilentlyContinue) } }
 function Get-DriveHealth {
   $rows = New-Object Collections.Generic.List[object]
   foreach ($pd in (Get-PhysicalDisk | Sort-Object { [int]$_.DeviceId })) { $c = $null; try { $c = $pd | Get-StorageReliabilityCounter -ErrorAction Stop } catch {}
@@ -1122,6 +1259,11 @@ function Show-Results($res) {
   foreach ($r in $res.rows) { $it = New-Object Windows.Forms.ListViewItem([string]$r.cells[0]); foreach ($x in @($r.cells | Select-Object -Skip 1)) { [void]$it.SubItems.Add([string]$x) }
     $it.Tag = $r; $it.Checked = [bool]$r.check; if ($r.group -and $r.group % 2) { $it.BackColor = $shade }; if (-not $r.canCheck -and $res.recycle) { $it.ForeColor = $dim }; [void]$lv.Items.Add($it) }
   $lv.EndUpdate(); $lv.Add_ItemCheck({ param($s, $e) if (-not $s.Items[$e.Index].Tag.canCheck) { $e.NewValue = $e.CurrentValue } })
+  $lv.Add_MouseUp({ param($s, $e) if ($e.Button -eq 'Right') { Show-ResultsMenu $s $e } })
+  if ($res.preview) {   # photo preview of the selected row
+    $pv = New-Object Windows.Forms.PictureBox; $pv.Dock = 'Right'; $pv.Width = 340; $pv.SizeMode = 'Zoom'; $pv.BackColor = [Drawing.Color]::FromArgb(24, 25, 28); $pv.Padding = '6,6,6,6'; $lv.Tag = $pv
+    $lv.Add_SelectedIndexChanged({ param($s) $p = $s.Tag; if ($p.Image) { $p.Image.Dispose(); $p.Image = $null }
+      if ($s.SelectedItems.Count -eq 1) { try { $p.Image = [BPImg]::Thumb($s.SelectedItems[0].Tag.path, 640) } catch {} } }) }
   try { [OmList]::Style($lv, (Wc 'jobs'), $hdrFont) } catch {}
   $bot = New-Object Windows.Forms.FlowLayoutPanel; $bot.Dock = 'Bottom'; $bot.Height = 46; $bot.Padding = '8,8,8,0'; $bot.BackColor = $panel
   $info = New-Object Windows.Forms.Label; $info.AutoSize = $true; $info.Margin = '12,8,0,0'; $info.ForeColor = $dim
@@ -1134,7 +1276,7 @@ function Show-Results($res) {
   [void](Btn 'Export CSV...' { $d = New-Object Windows.Forms.SaveFileDialog; $d.Filter = 'CSV (*.csv)|*.csv'; $d.FileName = ('{0}-{1:yyyy-MM-dd-HHmm}.csv' -f ($res.title -replace '\W+', '-').ToLower(), (Get-Date)); $d.InitialDirectory = (Join-Path $script:AppHome 'reports')
       if ($d.ShowDialog($f) -eq 'OK') { $q = { param($v) '"' + ([string]$v).Replace('"', '""') + '"' }; $lines = @((@($res.columns | ForEach-Object { & $q $_[0] }) -join ','))
         foreach ($it in $lv.Items) { $lines += (@($it.SubItems | ForEach-Object { & $q $_.Text }) -join ',') }; Set-Content $d.FileName $lines -Encoding UTF8; $info.Text = "Saved $($d.FileName)" } }.GetNewClosure())
-  if ($res.dupes) { [void](Btn 'Check all but the oldest' { foreach ($it in $lv.Items) { $it.Checked = ($it.SubItems[1].Text -ne 'keep (oldest)') } }.GetNewClosure()) }
+  if ($res.dupes) { [void](Btn $(if ($res.preview) { 'Check all but the kept one' } else { 'Check all but the oldest' }) { foreach ($it in $lv.Items) { $it.Checked = ($it.SubItems[1].Text -notlike 'keep*') } }.GetNewClosure()) }
   if ($res.recycle) { [void](Btn 'Uncheck all' { foreach ($it in $lv.Items) { $it.Checked = $false } }.GetNewClosure())
     $rb = Btn 'Send checked to Recycle Bin...' {
       $items = @($lv.CheckedItems | Where-Object { $_.Tag.canCheck -and $_.Tag.path }); if (-not $items.Count) { $info.Text = 'Nothing checked'; return }
@@ -1148,11 +1290,79 @@ function Show-Results($res) {
       $info.Text = "Sent $gone of $($items.Count) to the Recycle Bin" + $(if ($gone -lt $items.Count) { ' (the rest were skipped or in use)' } else { '' }) }.GetNewClosure()
     $rb.ForeColor = [Drawing.Color]::FromArgb(255, 190, 150) }
   [void](Btn 'Close' { $f.Close() }.GetNewClosure()); $bot.Controls.Add($info)
-  $f.Controls.Add($lv); $f.Controls.Add($top); $f.Controls.Add($bot); & $upd; $f.Show($form)
+  $f.Controls.Add($lv); if ($lv.Tag -is [Windows.Forms.PictureBox]) { $f.Controls.Add($lv.Tag) }; $f.Controls.Add($top); $f.Controls.Add($bot); & $upd; $f.Show($form)
   if ($env:BP_TOOLTEST) {   # test mode: picture of the results window, a row dump, then close everything
-    $f.Refresh(); [Windows.Forms.Application]::DoEvents(); $bmp = New-Object Drawing.Bitmap($f.Width, $f.Height); $f.DrawToBitmap($bmp, (New-Object Drawing.Rectangle(0, 0, $f.Width, $f.Height))); $bmp.Save("$($env:BP_TOOLTEST)-$($res.title -replace '\W', '').png"); $bmp.Dispose()
+    if ($res.preview -and $lv.Items.Count) { $lv.Items[0].Selected = $true }; $f.Refresh(); [Windows.Forms.Application]::DoEvents(); $bmp = New-Object Drawing.Bitmap($f.Width, $f.Height); $f.DrawToBitmap($bmp, (New-Object Drawing.Rectangle(0, 0, $f.Width, $f.Height))); $bmp.Save("$($env:BP_TOOLTEST)-$($res.title -replace '\W', '').png"); $bmp.Dispose()
     Set-Content "$($env:BP_TOOLTEST)-$($res.title -replace '\W', '').txt" (@($res.summary) + @($res.rows | ForEach-Object { "$([int]$_.check) $($_.cells -join ' | ')" })) -Encoding UTF8
     $script:ToolTestLeft--; if ($script:ToolTestLeft -le 0) { $form.Close() } } }
+# ---------- space map: a folder's contents as boxes sized by space used; click to zoom in, Backspace or Up to go back ----------
+$script:MapWin = $null
+$script:MapPalette = @(@(70, 130, 200), @(60, 170, 150), @(200, 140, 60), @(150, 100, 190), @(200, 90, 100), @(110, 160, 70), @(70, 160, 190), @(190, 120, 160), @(160, 150, 90), @(100, 110, 180))
+function Squarify($items, [double]$x, [double]$y, [double]$w, [double]$h) {   # squarified treemap: rows of boxes kept close to square
+  $out = New-Object Collections.Generic.List[object]; $tot = 0.0; foreach ($it in $items) { $tot += $it.s }; if ($tot -le 0 -or $w -lt 2 -or $h -lt 2) { return , $out }
+  $sc = $w * $h / $tot; $i = 0; $n = $items.Count
+  while ($i -lt $n) { $short = [math]::Min($w, $h); $row = New-Object Collections.Generic.List[object]; $sum = 0.0; $mn = [double]::MaxValue; $mx = 0.0; $worst = [double]::MaxValue
+    while ($i -lt $n) { $a = $items[$i].s * $sc; $ns = $sum + $a; $mn2 = [math]::Min($mn, $a); $mx2 = [math]::Max($mx, $a)
+      $wr = [math]::Max($short * $short * $mx2 / ($ns * $ns), $ns * $ns / ($short * $short * [math]::Max($mn2, 1e-9))); if ($row.Count -and $wr -gt $worst) { break }
+      $row.Add(@($items[$i], $a)); $sum = $ns; $mn = $mn2; $mx = $mx2; $worst = $wr; $i++ }
+    if ($w -ge $h) { $cw = $sum / $h; $yy = $y; foreach ($e in $row) { $hh = $e[1] / $cw; $out.Add(@($e[0], (New-Object Drawing.RectangleF($x, $yy, $cw, $hh)))); $yy += $hh }; $x += $cw; $w -= $cw }
+    else { $rh = $sum / $w; $xx = $x; foreach ($e in $row) { $ww = $e[1] / $rh; $out.Add(@($e[0], (New-Object Drawing.RectangleF($xx, $y, $ww, $rh)))); $xx += $ww }; $y += $rh; $h -= $rh } }
+  , $out }
+function Top-Kids($node, [int]$max) { if (-not $node.k) { return , @() }; $k = @($node.k | Sort-Object { - $_.s })
+  if ($k.Count -le $max) { return , $k }; $rest = 0.0; foreach ($x in ($k | Select-Object -Skip ($max - 1))) { $rest += $x.s }
+  , (@($k | Select-Object -First ($max - 1)) + @(@{ n = '{0} more items' -f ($k.Count - $max + 1); p = $node.p; s = $rest; t = 'files'; k = $null })) }
+function Map-Cur { $script:MapStack[$script:MapStack.Count - 1] }
+function Map-Layout($W, $H) {   # boxes for the current folder and, inside big folder boxes, their own contents; cached until the folder or size changes
+  $cur = Map-Cur; $key = '{0}|{1}|{2}' -f $cur.p, $W, $H; if ($script:MapKey -eq $key) { return }; $script:MapKey = $key
+  $boxes = New-Object Collections.Generic.List[object]; $hits = New-Object Collections.Generic.List[object]; $i = 0
+  foreach ($e in (Squarify (Top-Kids $cur 150) 2 2 ($W - 4) ($H - 4))) { $n = $e[0]; $r = $e[1]; $c = $script:MapPalette[$i % $script:MapPalette.Count]; $i++
+    $boxes.Add(@{ r = $r; n = $n; c = $c; lvl = 1 }); $hits.Add(@{ r = $r; node = $n; parent = $null })
+    if ($n.t -eq 'dir' -and $n.k -and $r.Width -gt 80 -and $r.Height -gt 56) {
+      foreach ($e2 in (Squarify (Top-Kids $n 60) ($r.X + 3) ($r.Y + 20) ($r.Width - 6) ($r.Height - 23))) { $boxes.Add(@{ r = $e2[1]; n = $e2[0]; c = $c; lvl = 2 }); $hits.Insert(0, @{ r = $e2[1]; node = $e2[0]; parent = $n }) } } }
+  $script:MapBoxes = $boxes; $script:MapHits = $hits }
+function Draw-SpaceMap($g, $size) { $W = $size.Width; $H = $size.Height; if ($W -lt 50 -or $H -lt 50) { return }; Map-Layout $W $H
+  $g.SmoothingMode = 'None'; $g.TextRenderingHint = 'ClearTypeGridFit'; $fN = New-Object Drawing.Font('Segoe UI Semibold', 8.5); $fS = New-Object Drawing.Font('Segoe UI', 8)
+  $edge = New-Object Drawing.Pen([Drawing.Color]::FromArgb(24, 25, 28)); $wb = New-Object Drawing.SolidBrush([Drawing.Color]::FromArgb(240, 240, 240)); $sb = New-Object Drawing.SolidBrush([Drawing.Color]::FromArgb(200, 225, 225, 230))
+  $sf = New-Object Drawing.StringFormat; $sf.Trimming = 'EllipsisCharacter'; $sf.FormatFlags = 'NoWrap'
+  foreach ($b in $script:MapBoxes) { $r = $b.r; if ($r.Width -lt 1 -or $r.Height -lt 1) { continue }; $c = $b.c
+    $k = if ($b.n.t -eq 'files') { 0.45 } elseif ($b.lvl -eq 2) { 0.8 } else { 0.62 }; $col = [Drawing.Color]::FromArgb([int]($c[0] * $k), [int]($c[1] * $k), [int]($c[2] * $k))
+    if ($b.lvl -eq 2 -and $b.n.t -ne 'files') { $col = [Drawing.Color]::FromArgb([math]::Min(255, [int]($c[0] * 0.8 + 20)), [math]::Min(255, [int]($c[1] * 0.8 + 20)), [math]::Min(255, [int]($c[2] * 0.8 + 20))) }
+    if ($r.Width -gt 3 -and $r.Height -gt 3) { $lg = New-Object Drawing.Drawing2D.LinearGradientBrush($r, [Drawing.Color]::FromArgb([math]::Min(255, $col.R + 25), [math]::Min(255, $col.G + 25), [math]::Min(255, $col.B + 25)), $col, 90); $g.FillRectangle($lg, $r); $lg.Dispose() }
+    else { $fb = New-Object Drawing.SolidBrush($col); $g.FillRectangle($fb, $r); $fb.Dispose() }
+    $g.DrawRectangle($edge, $r.X, $r.Y, $r.Width, $r.Height)
+    if ($r.Width -gt 46 -and $r.Height -gt 15) { $g.DrawString($b.n.n, $fN, $wb, (New-Object Drawing.RectangleF(($r.X + 3), ($r.Y + 2), ($r.Width - 6), 15)), $sf)
+      if ($b.lvl -eq 2 -or -not ($b.n.t -eq 'dir' -and $b.n.k -and $r.Width -gt 80 -and $r.Height -gt 56)) { if ($r.Height -gt 32) { $g.DrawString((Fmt-Bytes $b.n.s), $fS, $sb, (New-Object Drawing.RectangleF(($r.X + 3), ($r.Y + 16), ($r.Width - 6), 14)), $sf) } }
+      else { $t = Fmt-Bytes $b.n.s; $ts = $g.MeasureString($t, $fS); if ($r.Width -gt $ts.Width + 90) { $g.DrawString($t, $fS, $sb, $r.Right - $ts.Width - 4, $r.Y + 3) } } } }
+  if ($script:MapHot) { $hp = New-Object Drawing.Pen([Drawing.Color]::White, 2); $r = $script:MapHot.r; $g.DrawRectangle($hp, $r.X + 1, $r.Y + 1, $r.Width - 2, $r.Height - 2); $hp.Dispose() }
+  $edge.Dispose(); $wb.Dispose(); $sb.Dispose(); $sf.Dispose(); $fN.Dispose(); $fS.Dispose() }
+function Map-Hit($pt) { foreach ($h in $script:MapHits) { if ($h.r.Contains([float]$pt.X, [float]$pt.Y)) { return $h } }; $null }
+function Map-Status { $u = $script:MapUi; $cur = Map-Cur; $u.up.Enabled = ($script:MapStack.Count -gt 1)
+  $u.crumb.Text = '{0}    {1}' -f $cur.p, (Fmt-Bytes $cur.s)
+  $h = $script:MapHot; $u.st.Text = $(if ($h) { $n = $h.node; '{0}   {1}   {2:N1}% of this view{3}' -f $(if ($n.t -eq 'files') { "$($n.n) in $($n.p)" } else { $n.p }), (Fmt-Bytes $n.s), (100 * $n.s / [math]::Max(1.0, $cur.s)), $(if ($n.t -eq 'dir' -and $n.k) { '   - click to zoom in' } else { '' }) } else { 'Click a folder to zoom in. Backspace or Up goes back. Right-click for actions.' }) }
+function Map-Go($node) { if ($node) { $script:MapStack.Add($node) }; $script:MapHot = $null; $script:MapUi.pn.Invalidate(); Map-Status }
+function Map-Zoom($h) { if (-not $h) { return }; $n = $h.node
+  if ($n.t -eq 'dir' -and $n.k) { if ($h.parent) { $script:MapStack.Add($h.parent) }; Map-Go $n } elseif ($h.parent -and $h.parent.k) { Map-Go $h.parent } }
+function Map-Up { if ($script:MapStack.Count -gt 1) { $script:MapStack.RemoveAt($script:MapStack.Count - 1); Map-Go $null } }
+function Show-SpaceMap($res) {
+  if ($script:MapWin -and -not $script:MapWin.IsDisposed) { $script:MapWin.Close() }
+  $f = New-Object Windows.Forms.Form; $f.Text = "Space map - $($res.map.p) - $($script:AppName)"; $f.Size = New-Object Drawing.Size(1180, 760); $f.StartPosition = 'CenterParent'; $f.BackColor = $bg; $f.ForeColor = $fg; $f.Font = $font; if ($form.Icon) { $f.Icon = $form.Icon }
+  $script:MapWin = $f; $script:MapStack = New-Object Collections.Generic.List[object]; $script:MapStack.Add($res.map); $script:MapKey = $null; $script:MapHot = $null
+  $top = New-Object Windows.Forms.Panel; $top.Dock = 'Top'; $top.Height = 38; $top.BackColor = $panel; $top.Padding = '8,6,8,6'
+  $up = New-Object Windows.Forms.Button; $up.Text = 'Up'; $up.Dock = 'Left'; $up.Width = 70; $up.FlatStyle = 'Flat'; $up.ForeColor = $fg; $up.BackColor = [Drawing.Color]::FromArgb(58, 61, 70); $up.FlatAppearance.BorderColor = [Drawing.Color]::FromArgb(90, 95, 108); $up.Add_Click({ Map-Up })
+  $crumb = New-Object Windows.Forms.Label; $crumb.Dock = 'Fill'; $crumb.TextAlign = 'MiddleLeft'; $crumb.Padding = '10,0,0,0'; $crumb.Font = $hdrFont; $crumb.UseMnemonic = $false
+  $top.Controls.Add($crumb); $top.Controls.Add($up)
+  $st = New-Object Windows.Forms.Label; $st.Dock = 'Bottom'; $st.Height = 26; $st.Padding = '8,5,8,0'; $st.ForeColor = $dim; $st.BackColor = $panel; $st.UseMnemonic = $false
+  $pn = New-Object Windows.Forms.Panel; $pn.Dock = 'Fill'; $pn.BackColor = [Drawing.Color]::FromArgb(24, 25, 28); Set-DoubleBuffered $pn
+  $script:MapUi = @{ pn = $pn; crumb = $crumb; st = $st; up = $up }
+  $pn.Add_Paint({ param($s, $e) Draw-SpaceMap $e.Graphics $s.ClientSize }); $pn.Add_Resize({ param($s) $s.Invalidate() })
+  $pn.Add_MouseMove({ param($s, $e) $h = Map-Hit $e.Location; if ($h -ne $script:MapHot) { $script:MapHot = $h; Map-Status; $s.Invalidate() } })
+  $pn.Add_MouseLeave({ param($s) $script:MapHot = $null; Map-Status; $s.Invalidate() })
+  $pn.Add_MouseClick({ param($s, $e) $h = Map-Hit $e.Location; if ($e.Button -eq 'Right') { Show-MapMenu $h $e.Location } elseif ($e.Button -eq 'Left') { Map-Zoom $h } })
+  $f.KeyPreview = $true; $f.Add_KeyDown({ param($s, $e) if ($e.KeyCode -eq 'Back') { Map-Up } })
+  $f.Controls.Add($pn); $f.Controls.Add($top); $f.Controls.Add($st); Map-Status; $f.Show($form)
+  if ($env:BP_TOOLTEST) { $f.Refresh(); [Windows.Forms.Application]::DoEvents(); $bmp = New-Object Drawing.Bitmap($f.Width, $f.Height); $f.DrawToBitmap($bmp, (New-Object Drawing.Rectangle(0, 0, $f.Width, $f.Height))); $bmp.Save("$($env:BP_TOOLTEST)-SpaceMap.png")
+    $big = @($script:MapHits | Where-Object { $_.node.t -eq 'dir' -and $_.node.k -and -not $_.parent } | Select-Object -First 1); if ($big) { Map-Zoom $big[0]; $f.Refresh(); [Windows.Forms.Application]::DoEvents(); $f.DrawToBitmap($bmp, (New-Object Drawing.Rectangle(0, 0, $f.Width, $f.Height))); $bmp.Save("$($env:BP_TOOLTEST)-SpaceMap-zoomed.png") }
+    $bmp.Dispose(); $script:ToolTestLeft--; if ($script:ToolTestLeft -le 0) { $form.Close() } } }
 # backup alerts: a tray balloon when a new problem appears (File History or Backblaze overdue, drive nearly full)
 $script:Tray = New-Object Windows.Forms.NotifyIcon; $script:Tray.Icon = $(if ($form.Icon) { $form.Icon } else { [Drawing.SystemIcons]::Information }); $script:Tray.Text = $script:AppName; $script:Tray.Visible = $true
 $script:Tray.Add_DoubleClick({ $form.WindowState = 'Normal'; $form.Activate() }); $form.Add_FormClosed({ $script:Tray.Visible = $false; $script:Tray.Dispose() })
@@ -1250,16 +1460,18 @@ $mWid.Add_DropDownOpening({ foreach ($k in $script:WidgetItems.Keys) { $script:W
 
 # --- Tools ---
 $mTools = New-Top '&Tools'
-[void](New-Item2 $mTools 'Find &duplicate files...' { $r = Pick-Folder 'Find duplicate files in this folder (and everything inside it)'; if (-not $r) { return }
-    $mb = [Microsoft.VisualBasic.Interaction]::InputBox('Ignore files smaller than how many MB? (0 = check every file)', 'Find duplicate files', '1'); if ($mb -eq '') { return }
-    Start-Tool 'dupes' 'Find duplicate files' @($r) ([long]([double]$mb * 1MB)) } 'Control, Shift, D')
+[void](New-Item2 $mTools 'Find &duplicate files...' { $r = Pick-Folder 'Find duplicate files in this folder (and everything inside it)'; if ($r) { Start-Dupes $r } } 'Control, Shift, D')
+[void](New-Item2 $mTools 'Find s&imilar photos...' { $r = Pick-Folder 'Find look-alike photos in this folder (and everything inside it)'; if ($r) { Start-Similar $r } } 'Control, Shift, I')
 [void](New-Item2 $mTools 'Find &space hogs...' { $r = Pick-Folder 'Measure this folder (or a whole drive)'; if ($r) { Start-Tool 'hogs' 'Space hogs' @($r) $null } } 'Control, Shift, H')
+[void](New-Item2 $mTools 'Space &map...' { $r = Pick-Folder 'Map the space used in this folder (or a whole drive)'; if ($r) { Start-SpaceMap $r } } 'Control, Shift, S')
 [void](New-Item2 $mTools 'Find &empty folders...' { $r = Pick-Folder 'Find empty folders inside this folder'; if ($r) { Start-Tool 'empty' 'Empty folders' @($r) $null } })
 [void](New-Item2 $mTools '&Compare folders (check a backup)...' { $a = Pick-Folder 'Step 1 of 2: choose the ORIGINAL folder'; if (-not $a) { return }; $b = Pick-Folder 'Step 2 of 2: choose its BACKUP copy'; if ($b) { Start-Tool 'compare' 'Compare folders' @($a, $b) $null } })
 Add-Sep $mTools
 [void](New-Item2 $mTools 'Drive &health report' { Get-DriveHealth })
-[void](New-Item2 $mTools 'Check &backups now' { Update-Backups; Update-Drives; Check-Alerts
-    Show-Info 'Backup check' $(if ($script:Alerts.Count) { (@($script:Alerts.Values) | ForEach-Object { "- $_" }) -join "`r`n" } else { 'All good: no overdue backups and no nearly-full drives.' }) })
+function Check-BackupsNow { Update-Backups; Update-Drives; Check-Alerts
+  Show-Info 'Backup check' $(if ($script:Alerts.Count) { (@($script:Alerts.Values) | ForEach-Object { "- $_" }) -join "`r`n" } else { 'All good: no overdue backups and no nearly-full drives.' }) }
+[void](New-Item2 $mTools 'Check &backups now' { Check-BackupsNow })
+[void](New-Item2 $mTools 'Check File History backup (sample &files)...' { Start-FhCheck })
 Add-Sep $mTools
 $tCancel = New-Item2 $mTools 'Ca&ncel the running tool' { if ($script:ToolRun) { $script:ToolRun.ps.Stop(); $status.Text = "Cancelling $($script:ToolRun.label)..." } }
 $mTools.Add_DropDownOpening({ $tCancel.Enabled = [bool]$script:ToolRun; $tCancel.Text = $(if ($script:ToolRun) { "Ca&ncel $($script:ToolRun.label)" } else { 'Ca&ncel the running tool' }) })
@@ -1272,12 +1484,13 @@ $mHelp = New-Top '&Help'
       '  Arrows: blue = moving, green = copying, purple = File History, the cloud colour = online backup or cloud drive. Pick an arrangement under the map.', '',
       'ONLINE BACKUP', '  The button at the left of the taskbar picks the service shown on the map (Backblaze, OneDrive, Dropbox and 10 more), links an account on its own sign-in page, and monitors its app.', '',
       'WIDGETS', '  Drag by the title bar, resize from the corner. Neighbours move aside. The buttons in each title minimize it to the taskbar or close it (Widgets menu brings it back).', '',
-      'TOOLS', '  Duplicates, space hogs, empty folders, folder compare (is my backup complete?) and drive health. Scans run in the background; results open in their own window.', '',
+      'TOOLS', '  Duplicates, similar photos, space hogs, space map, empty folders, folder compare, a File History backup check and drive health. Scans run in the background; results open in their own window.', '',
+      'RIGHT-CLICK', '  Drives, the cloud, folders, files, jobs, log lines, the Backups widget, results and widget titles all have a right-click menu with the actions that fit them.', '',
       'YOUR OWN SCRIPTS', '  Any script can show progress here: write "done/total message" (or "DONE message") to a *-progress.txt file in a job folder, and tab-separated action/from/to lines to a watched log. File > Edit settings lists both.') -join "`r`n") } 'F1')
 [void](New-Item2 $mHelp '&Keyboard shortcuts' { Show-Info 'Keyboard shortcuts' (@(
       'F5            Refresh now', 'Ctrl+Space    Pause / resume updates', 'F11           Full screen', 'Ctrl+T        Always on top',
       'Ctrl+G        Show grid', 'Ctrl+L        Lock layout', 'Ctrl+R        Reset layout', 'Ctrl+1 ... 8  Show / hide a widget',
-      'Ctrl+Shift+A  Show all widgets', 'Ctrl+Shift+M  Minimize all widgets', 'Ctrl+Shift+D  Find duplicate files', 'Ctrl+Shift+H  Find space hogs',
+      'Ctrl+Shift+A  Show all widgets', 'Ctrl+Shift+M  Minimize all widgets', 'Ctrl+Shift+D  Find duplicate files', 'Ctrl+Shift+I  Find similar photos', 'Ctrl+Shift+H  Find space hogs', 'Ctrl+Shift+S  Space map',
       'Ctrl+O        Open Backup Prospector folder', 'Ctrl+E        Open selected in Explorer', 'Ctrl+S        Export live log', 'Ctrl+P        Save picture of window', 'F1            Quick guide') -join "`r`n") })
 Add-Sep $mHelp
 [void](New-Item2 $mHelp 'Open &reports folder' { Start-Process explorer.exe "`"$(Join-Path $script:AppHome 'reports')`"" })
@@ -1285,6 +1498,111 @@ Add-Sep $mHelp
 [void](New-Item2 $mHelp 'Project &website' { Start-Process 'https://github.com/bradchanderson/BackupProspector' })
 Add-Sep $mHelp
 [void](New-Item2 $mHelp '&About' { Show-Info "About $($script:AppName)" ("$($script:AppName) $($script:Version)`r`nA live dashboard for drives, backups and file jobs on Windows.`r`n`r`nData folder: $($script:AppHome)`r`nRunning from: $(if ($env:BP_EXE) { $env:BP_EXE } else { $PSCommandPath })`r`nPowerShell $($PSVersionTable.PSVersion)`r`n`r`nMIT licence. Backblaze and the other service names are trademarks of their owners; their logos are not included.") })
+
+# ---------- right-click menus: drives, the cloud, files and folders, jobs, log lines, backups, results and widget titles ----------
+# Handlers read what was right-clicked from $script:CtxPath / CtxNode / CtxItem, set when the menu opens.
+function New-Ctx { $m = New-Object Windows.Forms.ContextMenuStrip; $m.Renderer = New-Object Windows.Forms.ToolStripProfessionalRenderer((New-Object OmDarkColors)); $m.ShowImageMargin = $false
+  $m.BackColor = [Drawing.Color]::FromArgb(36, 37, 41); $m.ForeColor = $fg; $m.Font = $font; $m }
+function Add-Ctx($m, [string]$text, [scriptblock]$sb, [bool]$enabled = $true) {
+  if ($text -eq '-') { [void]$m.Items.Add((New-Object Windows.Forms.ToolStripSeparator)); return }
+  $i = New-Object Windows.Forms.ToolStripMenuItem($text); $i.ForeColor = $fg; $i.Enabled = $enabled; if ($sb) { $i.Add_Click($sb) }; [void]$m.Items.Add($i); $i }
+function Open-Path([string]$p) { if (Test-Path -LiteralPath $p -PathType Container) { Start-Process explorer.exe "`"$p`"" } elseif (Test-Path -LiteralPath $p) { Start-Process -FilePath $p } else { $status.Text = "Not found: $p" } }
+function Show-InExplorer([string]$p) { if (Test-Path -LiteralPath $p) { Start-Process explorer.exe "/select,`"$p`"" } else { $par = Split-Path $p -Parent; if ($par -and (Test-Path -LiteralPath $par)) { Start-Process explorer.exe "`"$par`"" } else { $status.Text = "Not found: $p" } } }
+function Show-Properties([string]$p) { try { $sh = New-Object -ComObject Shell.Application; $par = Split-Path $p -Parent
+    $it = if ($par) { $sh.NameSpace($par).ParseName((Split-Path $p -Leaf)) } else { $sh.NameSpace(17).ParseName($p) }; $it.InvokeVerb('properties') } catch { $status.Text = "No properties for $p" } }
+function Copy-Text([string]$t, [string]$what) { if ($t) { [Windows.Forms.Clipboard]::SetText($t); $status.Text = "Copied $what" } }
+function Add-ToolItems($m) {   # tools that run on the folder in $script:CtxPath
+  $null = Add-Ctx $m 'Space map' { Start-SpaceMap $script:CtxPath }
+  $null = Add-Ctx $m 'Find space hogs' { Start-Tool 'hogs' 'Space hogs' @($script:CtxPath) $null }
+  $null = Add-Ctx $m 'Find duplicate files...' { Start-Dupes $script:CtxPath }
+  $null = Add-Ctx $m 'Find similar photos...' { Start-Similar $script:CtxPath }
+  $null = Add-Ctx $m 'Find empty folders' { Start-Tool 'empty' 'Empty folders' @($script:CtxPath) $null }
+  $null = Add-Ctx $m 'Compare with its backup...' { $b = Pick-Folder "Choose the BACKUP copy of $($script:CtxPath)"; if ($b) { Start-Tool 'compare' 'Compare folders' @($script:CtxPath, $b) $null } } }
+function Add-PathItems($m, [string]$path) { $script:CtxPath = $path; $isDir = Test-Path -LiteralPath $path -PathType Container
+  $null = Add-Ctx $m 'Open' { Open-Path $script:CtxPath }
+  $null = Add-Ctx $m 'Show in Explorer' { Show-InExplorer $script:CtxPath }
+  $null = Add-Ctx $m 'Copy path' { Copy-Text $script:CtxPath $script:CtxPath }
+  if ($isDir) { Add-Ctx $m '-'; Add-ToolItems $m }
+  Add-Ctx $m '-'; $null = Add-Ctx $m 'Properties' { Show-Properties $script:CtxPath } }
+function Add-DriveItems($m, [string]$k) { $script:CtxNode = $k; $script:CtxPath = "${k}:\"
+  $null = Add-Ctx $m "Open ${k}: in Explorer" { Open-Path $script:CtxPath }
+  $null = Add-Ctx $m $(if ($script:PinNode -eq $k) { 'Unpin info card' } else { 'Pin info card on the flow map' }) { $script:PinNode = $(if ($script:PinNode -eq $script:CtxNode) { $null } else { $script:CtxNode }); $flow.Invalidate() }
+  $null = Add-Ctx $m 'Copy drive details' { $i = Get-CardInfo $script:CtxNode; Copy-Text ((@($i.title, $i.sub) + @($i.rows | ForEach-Object { "$($_[0]): $($_[1])" })) -join "`r`n") "$($script:CtxNode): details" }
+  Add-Ctx $m '-'; Add-ToolItems $m
+  Add-Ctx $m '-'; $null = Add-Ctx $m 'Drive health report' { Get-DriveHealth }
+  if ($script:Fh -and $script:Fh.configured -and ($script:Fh.targetLetter -eq $k -or $script:Fh.sourceLetters -contains $k)) { $null = Add-Ctx $m 'Check File History backup...' { Start-FhCheck } }
+  Add-Ctx $m '-'; $null = Add-Ctx $m 'Properties' { Show-Properties $script:CtxPath } }
+function Show-FlowMenu($k, $pt) { $m = New-Ctx
+  if ($k -and $k -ne 'CLOUD') { Add-DriveItems $m $k }
+  elseif ($k -eq 'CLOUD') { $script:CtxNode = 'CLOUD'; $cs = Get-CloudStatus $script:Primary
+    $null = Add-Ctx $m $(if ($script:PinNode -eq 'CLOUD') { 'Unpin info card' } else { 'Pin info card' }) { $script:PinNode = $(if ($script:PinNode -eq 'CLOUD') { $null } else { 'CLOUD' }); $flow.Invalidate() }
+    if ($cs.folder) { $script:CtxPath = $cs.folder; $null = Add-Ctx $m "Open the $($cs.name) folder" { Open-Path $script:CtxPath } }
+    $null = Add-Ctx $m "Open the $($cs.name) sign-in page" { Start-Process $script:CloudCatalog[$script:Primary].signin }
+    $null = Add-Ctx $m 'Online backup services...' { Show-CloudMenu } }
+  else { $arr = Add-Ctx $m 'Arrangement' $null
+    foreach ($pn in $script:Presets.Keys) { $ai = New-Object Windows.Forms.ToolStripMenuItem($pn); $ai.ForeColor = $fg; $ai.Tag = $pn; $ai.Checked = ($pn -eq $script:Preset); $ai.Add_Click({ param($s) Set-Preset $s.Tag }); [void]$arr.DropDownItems.Add($ai) }
+    $arr.DropDown.BackColor = [Drawing.Color]::FromArgb(36, 37, 41)
+    $a = Add-Ctx $m 'Animation' { $vAnim.PerformClick() }; $a.Checked = $vAnim.Checked
+    $p = Add-Ctx $m 'Prospector' { $vProsp.PerformClick() }; $p.Checked = $vProsp.Checked
+    Add-Ctx $m '-'; $null = Add-Ctx $m 'Save picture of the flow map...' { $p = Save-Dialog 'PNG image (*.png)|*.png' ('flow-map-{0:yyyy-MM-dd-HHmm}.png' -f (Get-Date)); if ($p) { $bmp = New-Object Drawing.Bitmap($flow.Width, $flow.Height); $flow.DrawToBitmap($bmp, (New-Object Drawing.Rectangle(0, 0, $flow.Width, $flow.Height))); $bmp.Save($p); $bmp.Dispose(); $status.Text = "Saved $p" } } }
+  $script:CtxMenu = $m; $m.Show($flow, $pt) }
+$flow.Add_MouseUp({ param($s, $e) if ($e.Button -eq 'Right') { Show-FlowMenu (Hit-Node $e.Location) $e.Location } })
+# files widget: folder tree and file list
+$tree.Add_NodeMouseClick({ param($s, $e) if ($e.Button -eq 'Right' -and $e.Node.Tag) { $tree.SelectedNode = $e.Node; $m = New-Ctx; Add-PathItems $m $e.Node.Tag; $script:CtxMenu = $m; $m.Show($tree, $e.Location) } })
+$files.Add_MouseUp({ param($s, $e) if ($e.Button -ne 'Right') { return }; $it = $files.GetItemAt($e.X, $e.Y); if (-not $it) { return }
+  if (-not $it.Selected) { foreach ($x in @($files.SelectedItems)) { $x.Selected = $false }; $it.Selected = $true }
+  $m = New-Ctx; Add-PathItems $m $it.Tag; $script:CtxMenu = $m; $m.Show($files, $e.Location) })
+# jobs list
+$jobs.Add_MouseUp({ param($s, $e) if ($e.Button -ne 'Right') { return }; $it = $jobs.GetItemAt($e.X, $e.Y); if (-not $it) { return }; $it.Selected = $true; $script:CtxItem = $it; $m = New-Ctx
+  $null = Add-Ctx $m 'Show progress file in Explorer' { Show-InExplorer $script:CtxItem.Tag }
+  $null = Add-Ctx $m 'Open progress file' { Start-Process notepad.exe "`"$($script:CtxItem.Tag)`"" }
+  $null = Add-Ctx $m 'Copy status' { Copy-Text ('{0}: {1}' -f $script:CtxItem.Text, $script:CtxItem.SubItems[3].Text) 'job status' }
+  if ($script:ToolRun -and $script:ToolRun.id -eq $it.Text) { Add-Ctx $m '-'; $null = Add-Ctx $m "Cancel $($script:ToolRun.label)" { if ($script:ToolRun) { $script:ToolRun.ps.Stop() } } }
+  $script:CtxMenu = $m; $m.Show($jobs, $e.Location) })
+# live log
+$log.Add_MouseUp({ param($s, $e) if ($e.Button -ne 'Right') { return }; $it = $log.GetItemAt($e.X, $e.Y); if (-not $it) { return }; $it.Selected = $true; $script:CtxItem = $it; $m = New-Ctx
+  $from = $it.SubItems[3].Text; $to = $it.SubItems[4].Text
+  $null = Add-Ctx $m 'Show "From" in Explorer' { Show-InExplorer $script:CtxItem.SubItems[3].Text } ($from -match '^[A-Za-z]:\\|^\\\\')
+  $null = Add-Ctx $m 'Show "To" in Explorer' { Show-InExplorer $script:CtxItem.SubItems[4].Text } ($to -match '^[A-Za-z]:\\|^\\\\')
+  $null = Add-Ctx $m 'Copy row' { Copy-Text ((@($script:CtxItem.SubItems | ForEach-Object { $_.Text })) -join "`t") 'the log row' }
+  $null = Add-Ctx $m 'Copy selected rows' { Copy-Text ((@($log.SelectedItems | ForEach-Object { (@($_.SubItems | ForEach-Object { $_.Text })) -join "`t" })) -join "`r`n") "$($log.SelectedItems.Count) rows" }
+  Add-Ctx $m '-'; $null = Add-Ctx $m 'Open this log file' { if ($script:CtxItem.Tag) { Start-Process notepad.exe "`"$($script:CtxItem.Tag)`"" } } ([bool]$it.Tag)
+  $null = Add-Ctx $m 'Clear the view' { $log.Items.Clear() }
+  $script:CtxMenu = $m; $m.Show($log, $e.Location) })
+# drives widget: every label and bar of a drive row
+foreach ($c in $drives.Controls) { $c.Add_MouseUp({ param($s, $e) if ($e.Button -eq 'Right' -and $s.Tag) { $m = New-Ctx; Add-DriveItems $m $s.Tag; $script:CtxMenu = $m; $m.Show($s, $e.Location) } }) }
+# backups widget
+$bkMenu = { param($s, $e) if ($e.Button -ne 'Right') { return }; $m = New-Ctx
+  $null = Add-Ctx $m 'Check backups now' { Check-BackupsNow }
+  $null = Add-Ctx $m 'Check File History backup (sample files)...' { Start-FhCheck }
+  $null = Add-Ctx $m 'Open File History settings' { Start-Process control.exe '/name Microsoft.FileHistory' }
+  if ($script:Fh -and $script:Fh.targetRoot -and (Test-Path -LiteralPath $script:Fh.targetRoot)) { $null = Add-Ctx $m 'Open the File History backup folder' { Open-Path $script:Fh.targetRoot } }
+  $bz = Join-Path ${env:ProgramFiles(x86)} 'Backblaze\bzbui.exe'; if (Test-Path $bz) { Add-Ctx $m '-'; $null = Add-Ctx $m 'Open Backblaze' { Start-Process (Join-Path ${env:ProgramFiles(x86)} 'Backblaze\bzbui.exe') } }
+  $script:CtxMenu = $m; $m.Show($s, $e.Location) }
+$bk.Add_MouseUp($bkMenu); foreach ($c in $bk.Controls) { $c.Add_MouseUp($bkMenu) }
+# widget title bars
+foreach ($k in @($script:Widgets.Keys)) { $script:Widgets[$k].Controls['header'].Add_MouseUp({ param($s, $e) if ($e.Button -ne 'Right') { return }; $script:CtxNode = $s.Tag.Tag; $m = New-Ctx
+    $null = Add-Ctx $m 'Minimize to the taskbar' { Minimize-Widget $script:CtxNode }
+    $null = Add-Ctx $m 'Close' { Close-Widget $script:CtxNode }
+    Add-Ctx $m '-'; $null = Add-Ctx $m 'Show all widgets' { foreach ($w in @($script:Widgets.Keys)) { if (-not $script:Widgets[$w].Visible) { Restore-Widget $w } } }
+    $null = Add-Ctx $m 'Reset layout' { $reset.PerformClick() }
+    $script:CtxMenu = $m; $m.Show($s, $e.Location) }) }
+# results windows (the handler is attached in Show-Results)
+function Show-ResultsMenu($lv, $e) { $it = $lv.GetItemAt($e.X, $e.Y); if (-not $it) { return }
+  if (-not $it.Selected) { foreach ($x in @($lv.SelectedItems)) { $x.Selected = $false }; $it.Selected = $true }
+  $script:CtxList = $lv; $m = New-Ctx
+  if ($it.Tag.path) { Add-PathItems $m $it.Tag.path; Add-Ctx $m '-' }
+  $null = Add-Ctx $m 'Copy row' { Copy-Text ((@($script:CtxList.SelectedItems[0].SubItems | ForEach-Object { $_.Text })) -join "`t") 'the row' }
+  if ($lv.CheckBoxes) { $null = Add-Ctx $m 'Check selected' { foreach ($x in @($script:CtxList.SelectedItems)) { $x.Checked = $true } }
+    $null = Add-Ctx $m 'Uncheck selected' { foreach ($x in @($script:CtxList.SelectedItems)) { $x.Checked = $false } } }
+  $script:CtxMenu = $m; $m.Show($lv, $e.Location) }
+# space map (called from its mouse handler)
+function Show-MapMenu($h, $pt) { $m = New-Ctx; $n = if ($h) { $h.node } else { Map-Cur }
+  if ($h -and (($n.t -eq 'dir' -and $n.k) -or ($h.parent -and $h.parent.k))) { $script:CtxItem = $h; $null = Add-Ctx $m 'Zoom in' { Map-Zoom $script:CtxItem } }
+  $null = Add-Ctx $m 'Up one level' { Map-Up } ($script:MapStack.Count -gt 1)
+  $null = Add-Ctx $m 'Back to the top' { while ($script:MapStack.Count -gt 1) { $script:MapStack.RemoveAt($script:MapStack.Count - 1) }; Map-Go $null } ($script:MapStack.Count -gt 1)
+  Add-Ctx $m '-'; Add-PathItems $m $n.p
+  $script:CtxMenu = $m; $m.Show($script:MapUi.pn, $pt) }
 # ---------- themed tables and ball-on-a-line scrollbars ----------
 Add-Type -ReferencedAssemblies System.Windows.Forms, System.Drawing -TypeDefinition @"
 using System; using System.Drawing; using System.Drawing.Drawing2D; using System.Runtime.InteropServices; using System.Windows.Forms;
@@ -1405,13 +1723,13 @@ if ($env:BP_SNAPSHOT) {   # test mode: default layout, save a picture of the win
   if ($env:BP_SNAPACTIONS) { $form.Add_Shown({ Minimize-Widget 'jobs'; Minimize-Widget 'drives'; Close-Widget 'activity'; $fl = $script:Widgets['flow']; $orig = Get-Bounds; $fl.Size = New-Object Drawing.Size(($fl.Width + 300), ($fl.Height + 200)); Resolve-Overlaps $fl $orig }) }
   $snapT = New-Object Windows.Forms.Timer; $snapT.Interval = 9000
   $snapT.Add_Tick({ $snapT.Stop()
-    if ($env:BP_SNAPMENU -and -not $script:MenuOpened) { $script:MenuOpened = $true; if ($env:BP_SNAPMENU -eq 'cloud') { Show-CloudMenu }; foreach ($t in $menu.Items) { if ($t.Text -replace '&', '' -eq $env:BP_SNAPMENU) { $t.ShowDropDown() } }; $snapT.Interval = 1500; $snapT.Start(); return }
+    if ($env:BP_SNAPMENU -and -not $script:MenuOpened) { $script:MenuOpened = $true; if ($env:BP_SNAPMENU -eq 'cloud') { Show-CloudMenu } elseif ($env:BP_SNAPMENU -like 'ctx:*') { $k = $env:BP_SNAPMENU.Substring(4); $r = $script:NodeRects[$k]; Show-FlowMenu $k (New-Object Drawing.Point(([int]$r.X + 30), ([int]$r.Y + 30))) }; foreach ($t in $menu.Items) { if ($t.Text -replace '&', '' -eq $env:BP_SNAPMENU) { $t.ShowDropDown() } }; $snapT.Interval = 1500; $snapT.Start(); return }
     $b = $form.Bounds; $bmp = New-Object Drawing.Bitmap($b.Width, $b.Height); $gr = [Drawing.Graphics]::FromImage($bmp); $gr.CopyFromScreen($b.Location, [Drawing.Point]::Empty, $b.Size); $gr.Dispose(); $bmp.Save($env:BP_SNAPSHOT); $bmp.Dispose(); $form.Close() })
   $form.Add_Shown({ $form.TopMost = $true; $form.Activate(); $snapT.Start() }) }
 if ($env:BP_TOOLTEST) {   # test mode: BP_TOOLTEST=<output prefix>, BP_TOOLARGS="tool|folder[|folder2]" ; ... runs each tool in turn
   $script:ToolQueue = [Collections.Queue]::new(@($env:BP_TOOLARGS.Split(';'))); $script:ToolTestLeft = $script:ToolQueue.Count
   $tt = New-Object Windows.Forms.Timer; $tt.Interval = 500; $tt.Add_Tick({ if (-not $script:ToolRun -and $script:ToolQueue.Count) { $p = $script:ToolQueue.Dequeue().Split('|')
-      if ($p[0] -eq 'health') { Get-DriveHealth } else { Start-Tool $p[0] $p[0] @($p[1..($p.Count - 1)]) $(if ($p[0] -eq 'dupes') { [long]0 } else { $null }) } } }); $form.Add_Shown({ $tt.Start() })
+      if ($p[0] -eq 'health') { Get-DriveHealth } elseif ($p[0] -eq 'fhcheck') { Start-FhCheck ([int]$p[1]) } else { Start-Tool $p[0] $p[0] @($p[1..($p.Count - 1)]) $(switch ($p[0]) { 'dupes' { [long]0 } 'similar' { 8 } default { $null } }) } } }); $form.Add_Shown({ $tt.Start() })
 }
 if ($env:BP_DRAWTEST) {   # test mode: draw the prospector large at four points of a hop, then exit
   $bmp = New-Object Drawing.Bitmap(800, 260); $g = [Drawing.Graphics]::FromImage($bmp); $g.SmoothingMode = 'AntiAlias'; $g.Clear([Drawing.Color]::FromArgb(30, 32, 38))

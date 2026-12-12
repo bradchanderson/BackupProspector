@@ -8,6 +8,7 @@ Backup Prospector is a live dashboard for the drives in your PC and the backups 
 - [Online backup menu](#online-backup-menu)
 - [Backups widget and alerts](#backups-widget-and-alerts)
 - [Tools](#tools)
+- [Right-click menus](#right-click-menus)
 - [Settings and files](#settings-and-files)
 - [Keyboard shortcuts](#keyboard-shortcuts)
 - [Troubleshooting](#troubleshooting)
@@ -114,10 +115,28 @@ Scans run in the background, so the window stays usable. Progress appears in **C
 | Tool | What it finds |
 |---|---|
 | Find duplicate files | Files with identical contents. They're grouped by size, then compared by the SHA-256 of the first 64 KB, then of the whole file. The oldest copy in each group is kept unchecked, and you can't recycle every copy of a file. |
+| Find similar photos | Look-alike photos: resized, re-saved, rotated or lightly edited copies, and (on "loosely similar") burst shots. Each photo gets a 64-bit fingerprint of its shape and shading; photos whose fingerprints differ in few bits are grouped. The photo with the most pixels in each group is marked keep, nothing is checked for you, and a preview shows the selected photo. JPEG, PNG, GIF, BMP, TIFF, plus HEIC and WebP when Windows has their extensions. |
 | Find space hogs | The 40 biggest folders and the 300 biggest files under a folder or a whole drive. |
+| Space map | A folder or drive drawn as boxes, each sized by the space it uses, with each folder's contents nested inside it. Files of 50 MB or more get their own box. Click a folder to zoom in; **Up** or Backspace goes back; right-click for actions. |
 | Find empty folders | Folders with no files at all, including folders that only contain empty folders. |
 | Compare folders | Checks a backup against its original: files missing from the backup, different sizes, changed since the backup, and files only in the backup. |
+| Check File History backup | Picks files at random from everything File History protects (200 by default) and compares each with its newest copy on the backup drive, byte for byte (SHA-256). Results: matches, changed since its last copy, not backed up yet, missing, does not match, or could not be read. It also finds copies File History moved to its long-path folder (`$OF`). |
 | Drive health report | The health Windows reports for each physical drive, plus temperature, wear, hours powered on and uncorrected errors (as administrator). |
+
+## Right-click menus
+
+Most things on screen have a right-click menu:
+
+| Where | Actions |
+|---|---|
+| A drive (flow map or Drives widget) | Open in Explorer, pin the info card, copy drive details, run any tool on the drive, drive health, check the File History backup, Properties |
+| The cloud (flow map) | Pin the info card, open the synced folder, open the service's sign-in page, the online backup menu |
+| Empty space on the flow map | Arrangement, animation, prospector, save a picture of the map |
+| A folder or file (Files widget, results, space map) | Open, show in Explorer, copy path, run any tool on a folder, Properties |
+| A job | Show or open its progress file, copy its status, cancel a running tool |
+| A live log line | Show the "From" or "To" file in Explorer, copy rows, open the log file, clear the view |
+| The Backups widget | Check backups now, check the File History backup, File History settings, open the backup folder, open Backblaze |
+| A widget's title bar | Minimize, close, show all widgets, reset layout |
 
 ## Settings and files
 
@@ -159,7 +178,8 @@ To show your own scripts' progress and file moves in the app, see [JOB_PROTOCOL.
 | Ctrl+G / Ctrl+L / Ctrl+R | Show grid / lock layout / reset layout |
 | Ctrl+1 … Ctrl+8 | Show or hide a widget |
 | Ctrl+Shift+A / Ctrl+Shift+M | Show all / minimize all widgets |
-| Ctrl+Shift+D / Ctrl+Shift+H | Find duplicates / find space hogs |
+| Ctrl+Shift+D / Ctrl+Shift+I | Find duplicates / find similar photos |
+| Ctrl+Shift+H / Ctrl+Shift+S | Find space hogs / space map |
 | Ctrl+O | Open the Backup Prospector folder |
 | Ctrl+E | Open the selection in Explorer |
 | Ctrl+S | Export the live log |

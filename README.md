@@ -12,6 +12,10 @@ Most people only find out their backup was broken when they need it. Backup Pros
 
 It's a single portable `.exe` with nothing to install: it runs on the PowerShell that ships with Windows. It never asks for or stores passwords or tokens. MIT licensed.
 
+### [⬇ Download the latest release](https://github.com/bradchanderson/BackupProspector/releases/latest)
+
+Get `BackupProspector-<version>.zip` from the release page, unzip it and run `BackupProspector.exe`.
+
 ## What it does
 
 - **Flow map:** every drive on the PC drawn as a card (SSD or HDD, free space, live read/write speed). Animated arrows show files moving between drives and up to your online backup, with a small prospector riding each one. There are seven arrangements to choose from: Grid, Circle, Line, Star, Tiers, Zigzag and Arc.
@@ -42,7 +46,7 @@ Scans run in the background. Results can be exported to CSV, or sent to the Recy
 
 ## Get it
 
-Download `BackupProspector-<version>.zip`, unzip it and run `BackupProspector.exe`. It needs Windows 10 or 11 and nothing else: it runs on the Windows PowerShell 5.1 built into Windows.
+Download `BackupProspector-<version>.zip` from the [latest release](https://github.com/bradchanderson/BackupProspector/releases/latest), unzip it and run `BackupProspector.exe`. It needs Windows 10 or 11 and nothing else: it runs on the Windows PowerShell 5.1 built into Windows.
 
 Or run it from source with `run-dev.cmd`, or:
 

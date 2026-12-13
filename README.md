@@ -1,8 +1,16 @@
 ﻿# Backup Prospector
 
-A desktop dashboard for Windows that shows where your files are, how your backups are doing, and what's moving between your drives right now.
-
 <img src="docs/images/icon-256.png" width="96" align="right" alt="">
+
+**See where your files live, check that your backups actually work, and clear out the clutter, all in one small Windows app.**
+
+Most people only find out their backup was broken when they need it. Backup Prospector is a free, open-source dashboard for Windows 10 and 11 that keeps your backups in view:
+
+- **See your storage.** Every drive on the PC appears on a live map, with animated arrows for files moving between drives and up to your online backup.
+- **Trust your backups.** It reads File History and Backblaze directly and shows whether each backup is on, up to date and covering the right drives. It can also open a random sample of your File History copies and compare them byte for byte with the originals, so you know they will restore.
+- **Reclaim space safely.** Built-in tools find duplicate files, similar photos, space hogs and empty folders. Nothing is removed without your confirmation, and removed files go to the Recycle Bin.
+
+It's a single portable `.exe` with nothing to install: it runs on the PowerShell that ships with Windows. It never asks for or stores passwords or tokens. MIT licensed.
 
 ## What it does
 

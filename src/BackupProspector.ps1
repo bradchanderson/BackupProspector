@@ -1,4 +1,4 @@
-﻿# Backup Prospector - a live, animated dashboard for your drives, backups and file jobs, plus tools to find duplicates,
+# Backup Prospector - a live, animated dashboard for your drives, backups and file jobs, plus tools to find duplicates,
 # space hogs and empty folders, compare a backup with its source, and check drive health.
 # https://github.com/ (see README.md)   License: MIT
 #
@@ -1108,7 +1108,6 @@ public static class BPImg {
 }
 '@; $script:ImgReady = $true } catch { }
 $script:ToolCommon = @'
-param($prog)
 $script:sw = [Diagnostics.Stopwatch]::StartNew()
 function P([string]$text, [switch]$Now) { if ($Now -or $script:sw.ElapsedMilliseconds -gt 700) { $script:sw.Restart(); try { [IO.File]::WriteAllText($prog, $text) } catch {} } }
 function Walk([string]$root, [switch]$Dirs) {   # every file (or folder) under root; skips folders it cannot read and junctions
@@ -1169,6 +1168,43 @@ foreach ($r in $roots) { $dirs = New-Object Collections.Generic.List[string]; $d
 P ("DONE {0:N0} empty folders" -f $rows.Count) -Now
 @{ title = 'Empty folders'; columns = @(@('Folder', 700), @('Modified', 110)); rows = @($rows | Sort-Object { $_.path }); recycle = $true
    summary = ("{0:N0} folders looked at; {1:N0} hold no files at all (folders that only hold empty folders count as one)." -f $all, $rows.Count) }
+'@
+  junk = @'
+param($prog, $roots)
+# Junk finder (like Czkawka's temporary-files, broken-links and bad-names tools). Only clear leftovers are checked:
+# old temporary files, system clutter and shortcuts whose target is gone. Unfinished downloads and empty files are listed
+# unchecked (they may still be in use), and odd names can only be reported (renaming is left to the user).
+$now = Get-Date; $n = 0; $found = @{}
+$skipDir = '\\(\$RECYCLE\.BIN|System Volume Information|\.git)(\\|$)'
+$clutter = @('thumbs.db', 'ehthumbs.db', 'ehthumbs_vista.db', '.ds_store', 'desktop.ini.bak')
+$tempExt = @('.tmp', '.temp', '.~tmp', '.$$$', '.dmp')
+$partExt = @('.crdownload', '.part', '.partial', '.download', '.!qb', '.!ut', '.opdownload')
+$sh = $null; try { $sh = New-Object -ComObject WScript.Shell } catch {}
+function Add-J($kind, $f, $why, [bool]$check, [bool]$canCheck) { if (-not $found[$kind]) { $found[$kind] = New-Object Collections.Generic.List[object] }
+  $found[$kind].Add(@{ f = $f; why = $why; check = $check; canCheck = $canCheck }) }
+foreach ($r in $roots) { foreach ($f in (Walk $r)) { $n++; P ("0/1 looking at files: {0:N0}" -f $n)
+    if ($f.FullName -match $skipDir) { continue }
+    $name = $f.Name; $low = $name.ToLowerInvariant(); $ext = $f.Extension.ToLowerInvariant(); $age = ($now - $f.LastWriteTime).TotalDays
+    if ($clutter -contains $low -or ($low.StartsWith('._') -and $f.Length -le 8192)) { Add-J 'System clutter' $f 'thumbnail cache or Mac metadata; Windows and macOS recreate these' $true $true; continue }
+    if ($low.StartsWith('~$')) { Add-J 'Temporary file' $f 'Office lock file left behind' ($age -gt 1) $true; continue }
+    if ($tempExt -contains $ext) { Add-J 'Temporary file' $f $(if ($ext -eq '.dmp') { 'crash dump' } else { 'temporary file' }) ($age -gt 7) $true; continue }
+    if ($partExt -contains $ext) { Add-J 'Unfinished download' $f ('not changed for {0:N0} days; it may still be downloading' -f $age) $false $true; continue }
+    if ($ext -eq '.lnk' -and $sh) { $t = ''; try { $t = $sh.CreateShortcut($f.FullName).TargetPath } catch {}
+      if ($t -and $t -notmatch '^(::|shell:|[a-z]+://)') { $t = [Environment]::ExpandEnvironmentVariables($t); $root = try { [IO.Path]::GetPathRoot($t) } catch { '' }
+        if ($root -and (Test-Path -LiteralPath $root) -and -not (Test-Path -LiteralPath $t)) { Add-J 'Broken shortcut' $f "points to $t, which no longer exists" $true $true; continue } } }
+    if ($f.Length -eq 0 -and $low -notin @('.gitkeep', '.keep', '__init__.py', '.nomedia') -and -not $low.EndsWith('.lock')) { Add-J 'Empty file' $f 'zero bytes' $false $true; continue }
+    $odd = @(); if ($name -ne $name.TrimEnd(' ', '.')) { $odd += 'ends with a space or dot' }; if ($name -ne $name.TrimStart(' ')) { $odd += 'starts with a space' }
+    if ($name -match '[\uF000-\uF0FF]') { $odd += 'characters that Windows cannot show (copied from a Mac or Linux share)' }
+    if ($f.FullName.Length -ge 260) { $odd += ('path is {0} characters, longer than many programs can open' -f $f.FullName.Length) }
+    if ($odd.Count) { Add-J 'Odd name' $f ($odd -join '; ') $false $false } } }
+$rows = New-Object Collections.Generic.List[object]; $gi = 0; $sum = 0.0; $nChecked = 0; $order = 'System clutter', 'Temporary file', 'Broken shortcut', 'Unfinished download', 'Empty file', 'Odd name'
+foreach ($k in $order) { if (-not $found[$k]) { continue }; $gi++
+  foreach ($x in ($found[$k] | Sort-Object { $_.f.FullName })) { $f = $x.f; if ($x.check) { $nChecked++; $sum += $f.Length }
+    $rows.Add((Row @($k, $f.FullName, (FmtB $f.Length), $f.LastWriteTime.ToString('yyyy-MM-dd'), $x.why) $f.FullName $f.Length $x.check $x.canCheck $gi)) } }
+$counts = ($order | Where-Object { $found[$_] } | ForEach-Object { '{0} {1:N0}' -f $_.ToLower(), $found[$_].Count }) -join ', '
+P ("DONE {0:N0} junk items" -f $rows.Count) -Now
+@{ title = 'Junk files'; columns = @(@('Kind', 150), @('Path', 500), @('Size', 80), @('Modified', 90), @('Why', 320)); rows = $rows; recycle = $true
+   summary = ("{0:N0} files looked at. Found: {1}. {2:N0} clear leftovers are checked ({3}); unfinished downloads and empty files are listed unchecked, and odd names can only be reported." -f $n, $(if ($counts) { $counts } else { 'nothing' }), $nChecked, (FmtB $sum)) }
 '@
   compare = @'
 param($prog, $roots)
@@ -2041,6 +2077,7 @@ $mTools = New-Top '&Tools'
 [void](New-Item2 $mTools 'Find &space hogs...' { $r = Pick-Folder 'Measure this folder (or a whole drive)'; if ($r) { Start-Tool 'hogs' 'Space hogs' @($r) $null } } 'Control, Shift, H')
 [void](New-Item2 $mTools 'Space &map...' { $r = Pick-Folder 'Map the space used in this folder (or a whole drive)'; if ($r) { Start-SpaceMap $r } } 'Control, Shift, S')
 [void](New-Item2 $mTools 'Find &empty folders...' { $r = Pick-Folder 'Find empty folders inside this folder'; if ($r) { Start-Tool 'empty' 'Empty folders' @($r) $null } })
+[void](New-Item2 $mTools 'Find &junk files...' { $r = Pick-Folder 'Find junk files in this folder (temporary files, clutter, broken shortcuts, odd names)'; if ($r) { Start-Tool 'junk' 'Junk files' @($r) $null } } 'Control, Shift, J')
 [void](New-Item2 $mTools '&Compare folders (check a backup)...' { $a = Pick-Folder 'Step 1 of 2: choose the ORIGINAL folder'; if (-not $a) { return }; $b = Pick-Folder 'Step 2 of 2: choose its BACKUP copy'; if ($b) { Start-Tool 'compare' 'Compare folders' @($a, $b) $null } })
 Add-Sep $mTools
 [void](New-Item2 $mTools 'Drive &health report' { Get-DriveHealth })
@@ -2098,7 +2135,7 @@ $mHelp = New-Top '&Help'
       '  Arrows: blue = moving, green = copying, purple = File History, the cloud colour = online backup or cloud drive. Pick an arrangement under the map.', '',
       'ONLINE BACKUP', '  The button at the left of the taskbar picks the service shown on the map (Backblaze, OneDrive, Dropbox and 10 more), links an account on its own sign-in page, and monitors its app.', '',
       'WIDGETS', '  Drag by the title bar, resize from the corner. Neighbours move aside. The buttons in each title minimize it to the taskbar or close it (Widgets menu brings it back).', '',
-      'TOOLS', '  Duplicates, similar photos, space hogs, space map, empty folders, folder compare, a File History backup check and drive health. Scans run in the background; results open in their own window.', '',
+      'TOOLS', '  Duplicates, similar photos, space hogs, space map, empty folders, junk files, folder compare, a File History backup check and drive health. Scans run in the background; results open in their own window.', '',
       'RIGHT-CLICK', '  Drives, the cloud, folders, files, jobs, log lines, the Backups widget, results and widget titles all have a right-click menu with the actions that fit them.', '',
       'YOUR OWN SCRIPTS', '  Any script can show progress here: write "done/total message" (or "DONE message") to a *-progress.txt file in a job folder, and tab-separated action/from/to lines to a watched log. File > Edit settings lists both.') -join "`r`n") } 'F1')
 [void](New-Item2 $mHelp '&Keyboard shortcuts' { Show-Info 'Keyboard shortcuts' (@(
@@ -2131,6 +2168,7 @@ function Add-ToolItems($m) {   # tools that run on the folder in $script:CtxPath
   $null = Add-Ctx $m 'Find duplicate files...' { Start-Dupes $script:CtxPath }
   $null = Add-Ctx $m 'Find similar photos...' { Start-Similar $script:CtxPath }
   $null = Add-Ctx $m 'Find empty folders' { Start-Tool 'empty' 'Empty folders' @($script:CtxPath) $null }
+  $null = Add-Ctx $m 'Find junk files' { Start-Tool 'junk' 'Junk files' @($script:CtxPath) $null }
   $null = Add-Ctx $m 'Compare with its backup...' { $b = Pick-Folder "Choose the BACKUP copy of $($script:CtxPath)"; if ($b) { Start-Tool 'compare' 'Compare folders' @($script:CtxPath, $b) $null } } }
 function Add-PathItems($m, [string]$path) { $script:CtxPath = $path; $isDir = Test-Path -LiteralPath $path -PathType Container
   $null = Add-Ctx $m 'Open' { Open-Path $script:CtxPath }

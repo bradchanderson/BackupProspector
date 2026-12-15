@@ -5,6 +5,12 @@ Versions are dates (`yyyy.MM.dd`). A second release on the same day gets `.2`, `
 ## Unreleased
 
 ### Added
+- **Find junk files** (Ctrl+Shift+J): old temporary files, thumbnail caches and Mac metadata, stale Office lock files and broken shortcuts (checked), unfinished downloads and empty files (unchecked), and names or paths Windows struggles with (report only).
+- **Messages widget:** status messages and errors in one list, with an errors-only filter; errors are also written to `errors.log`. The grid and layout switches moved to pills on the taskbar.
+- **File History tools:** a setup window (on/off, back up now, folders and exclusions), Diagnose File History, Start File History over, and Backblaze coverage.
+- **Recovery:** verify and clear a holding folder, restore from the Recycle Bin, and undo moves from an operations log.
+- **Media archive:** sort a downloads folder into a Movies / TV archive and tidy a movie library (Plex / Jellyfin / Kodi names).
+- **Subtitles:** remove subtitles in other languages, find videos without subtitles, choose the languages to keep.
 - **Find similar photos:** look-alike photos (resized, re-saved, rotated, lightly edited, burst shots) grouped by a 64-bit picture fingerprint, with a preview pane. HEIC works with Windows' HEIF extension.
 - **Space map:** a zoomable treemap of a folder or drive.
 - **Check File History backup:** compares a random sample of protected files with their newest File History copy, byte for byte.
@@ -20,3 +26,6 @@ Versions are dates (`yyyy.MM.dd`). A second release on the same day gets `.2`, `
 - **Widgets:** drag, resize, minimize to the taskbar, close; neighbours move aside; the layout is saved.
 - **Job protocol:** any script can show its progress and file operations in the app.
 - **Standalone exe** with its own icon, and `build.ps1 -Release` for daily versioned releases.
+
+### Fixed
+- Background tools no longer log a stray `param` error on every run, which could hide the real error when a tool failed.

@@ -46,7 +46,7 @@ Every Windows 10 and 11 PC already has Windows PowerShell 5.1 and .NET Framework
 | `BP_SNAPMENU=ctx:<letter>` | With `BP_SNAPSHOT`, opens that drive's right-click menu before the picture. |
 | `BP_PIN=<letter\|CLOUD>` | Pins that node's info card. |
 | `BP_SNAPPRESETS=<prefix>` | Saves one picture of the flow map per arrangement. |
-| `BP_TOOLTEST=<prefix>` + `BP_TOOLARGS="tool\|folder[\|folder2];…"` | Runs Tools scans in turn (`dupes`, `similar`, `hogs`, `map`, `empty`, `compare`, `health`, and `fhcheck|<sample size>`) and saves each results window and a row dump. |
+| `BP_TOOLTEST=<prefix>` + `BP_TOOLARGS="tool\|folder[\|folder2];…"` | Runs Tools scans in turn (`dupes`, `similar`, `hogs`, `map`, `empty`, `junk`, `compare`, `health`, and `fhcheck|<sample size>`) and saves each results window and a row dump. |
 | `BP_DRAWTEST=<png>` | Draws the prospector large at four points of a hop. |
 | `BP_HOME=<folder>` | Uses another data folder, for example to test with fresh settings. |
 

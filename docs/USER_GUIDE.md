@@ -119,6 +119,7 @@ Scans run in the background, so the window stays usable. Progress appears in **C
 | Find space hogs | The 40 biggest folders and the 300 biggest files under a folder or a whole drive. |
 | Space map | A folder or drive drawn as boxes, each sized by the space it uses, with each folder's contents nested inside it. Files of 50 MB or more get their own box. Click a folder to zoom in; **Up** or Backspace goes back; right-click for actions. |
 | Find empty folders | Folders with no files at all, including folders that only contain empty folders. |
+| Find junk files | Leftovers grouped by kind. **Checked for you:** thumbnail caches and Mac metadata (`Thumbs.db`, `.DS_Store`, `._` files), temporary files and crash dumps older than a week, Office lock files (`~$`) older than a day, and shortcuts whose target no longer exists (shortcuts to a drive that isn't connected are left alone). **Listed unchecked:** unfinished downloads (`.part`, `.crdownload`, `.!qB` ...) and empty files, since they may still be in use. **Report only:** names ending in a space or dot, names with characters Windows can't show, and paths of 260 characters or more. `.git` folders and the Recycle Bin are skipped. Shortcut: Ctrl+Shift+J. |
 | Compare folders | Checks a backup against its original: files missing from the backup, different sizes, changed since the backup, and files only in the backup. |
 | Check File History backup | Picks files at random from everything File History protects (200 by default) and compares each with its newest copy on the backup drive, byte for byte (SHA-256). Results: matches, changed since its last copy, not backed up yet, missing, does not match, or could not be read. It also finds copies File History moved to its long-path folder (`$OF`). |
 | Drive health report | The health Windows reports for each physical drive, plus temperature, wear, hours powered on and uncorrected errors (as administrator). |
@@ -180,6 +181,7 @@ To show your own scripts' progress and file moves in the app, see [JOB_PROTOCOL.
 | Ctrl+Shift+A / Ctrl+Shift+M | Show all / minimize all widgets |
 | Ctrl+Shift+D / Ctrl+Shift+I | Find duplicates / find similar photos |
 | Ctrl+Shift+H / Ctrl+Shift+S | Find space hogs / space map |
+| Ctrl+Shift+J | Find junk files |
 | Ctrl+O | Open the Backup Prospector folder |
 | Ctrl+E | Open the selection in Explorer |
 | Ctrl+S | Export the live log |

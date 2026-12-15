@@ -1,4 +1,4 @@
-﻿# Backup Prospector
+# Backup Prospector
 
 <img src="docs/images/icon-256.png" width="96" align="right" alt="">
 
@@ -8,7 +8,7 @@ Most people only find out their backup was broken when they need it. Backup Pros
 
 - **See your storage.** Every drive on the PC appears on a live map, with animated arrows for files moving between drives and up to your online backup.
 - **Trust your backups.** It reads File History and Backblaze directly and shows whether each backup is on, up to date and covering the right drives. It can also open a random sample of your File History copies and compare them byte for byte with the originals, so you know they will restore.
-- **Reclaim space safely.** Built-in tools find duplicate files, similar photos, space hogs and empty folders. Nothing is removed without your confirmation, and removed files go to the Recycle Bin.
+- **Reclaim space safely.** Built-in tools find duplicate files, similar photos, space hogs, empty folders and junk files. Nothing is removed without your confirmation, and removed files go to the Recycle Bin.
 
 It's a single portable `.exe` with nothing to install: it runs on the PowerShell that ships with Windows. It never asks for or stores passwords or tokens. MIT licensed.
 
@@ -36,6 +36,7 @@ Get `BackupProspector-<version>.zip` from the release page, unzip it and run `Ba
 - **Find space hogs**: the biggest folders and files under a folder or a whole drive.
 - **Space map**: a folder or drive drawn as boxes sized by the space each folder and big file uses. Click to zoom in.
 - **Find empty folders**.
+- **Find junk files**: leftover temporary files, thumbnail caches and Mac metadata, broken shortcuts, unfinished downloads, empty files, and file names Windows struggles with. Only clear leftovers are checked for you.
 - **Compare folders**: is my backup complete? Shows files missing, different, changed, or only in the backup.
 - **Check File History backup**: compares a random sample of protected files with their newest File History copy, byte for byte, to show the backup really holds usable copies.
 - **Drive health report**: Windows' health status, plus temperature, wear and error counts when run as administrator.

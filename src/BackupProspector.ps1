@@ -82,8 +82,9 @@ $showGrid.Add_CheckedChanged({ $script:ShowGrid = $showGrid.Checked; $canvas.Inv
 $lock = New-Object Windows.Forms.CheckBox; $lock.Text = 'Lock layout'; $lock.AutoSize = $true; $lock.ForeColor = $fg
 $reset = New-Button 'Reset layout'
 $status = New-Label 'Ready' $null; $status.ForeColor = $dim; $status.Margin = '20,6,0,0'
-$gl = New-Label 'Grid' $null; $gl.Margin = '0,6,0,0'
-$bar0.Controls.AddRange(@($gl, $gridBox, $showGrid, $lock, $reset, $status))
+# The grid and layout switches live as small pills on the taskbar (by the clock), and status messages and errors go to
+# the Messages widget. These controls stay as the state behind them, so menus and shortcuts keep working.
+$bar0.Visible = $false
 $form.Controls.Add($canvas); $form.Controls.Add($bar0)
 
 # ---------- widget frame: drag by title, resize by corner, snap to grid ----------
@@ -123,7 +124,7 @@ $onUp = { if ($script:Drag) { $dw = $script:Drag.w; $script:Drag = $null; $dw.In
 
 # Card frame like the flow map's drive cards: rounded corners, a coloured border per widget, a gradient title strip
 $script:WidgetColor = @{ files = @(60, 180, 160); flow = @(70, 120, 200); job = @(90, 170, 255); backups = @(226, 30, 42)
-  activity = @(120, 210, 140); drives = @(70, 120, 200); log = @(255, 170, 70); jobs = @(200, 160, 255) }
+  activity = @(120, 210, 140); drives = @(70, 120, 200); log = @(255, 170, 70); jobs = @(200, 160, 255); messages = @(240, 96, 96) }
 $script:CardPad = 5; $script:CardRadius = 10
 function Card-Path([float]$x, [float]$y, [float]$w, [float]$h, [float]$r) {
   $p = New-Object Drawing.Drawing2D.GraphicsPath; $d = 2 * $r
@@ -168,8 +169,8 @@ function New-Widget($key, $title, $content) {
   $canvas.Controls.Add($w); $script:Widgets[$key] = $w; $w }
 
 $script:Default = [ordered]@{
-  files = @(0, 0, 380, 860); flow = @(400, 0, 720, 400); job = @(1140, 0, 400, 160); backups = @(1140, 180, 400, 240)
-  activity = @(400, 420, 720, 220); drives = @(1140, 440, 400, 200); log = @(400, 660, 720, 200); jobs = @(1140, 660, 400, 200) }
+  files = @(0, 0, 380, 640); flow = @(400, 0, 720, 400); job = @(1140, 0, 400, 160); backups = @(1140, 180, 400, 240)
+  activity = @(400, 420, 720, 220); drives = @(1140, 440, 400, 200); log = @(400, 660, 720, 200); jobs = @(1140, 660, 400, 200); messages = @(0, 660, 380, 200) }
 function Apply-Layout($map) { $o = $canvas.AutoScrollPosition
   # widgets missing from a saved layout (added in a newer version) go below everything else
   $bottom = 0; foreach ($k in $map.Keys) { $bottom = [math]::Max($bottom, $map[$k][1] + $map[$k][3]) }; $nextX = 0
@@ -212,6 +213,30 @@ $tbEmpty = New-Object Windows.Forms.Label; $tbEmpty.AutoSize = $true; $tbEmpty.F
 $tbEmpty.Text = 'Minimized widgets appear here'
 $taskbar.Controls.Add($tbItems); $taskbar.Controls.Add($tbClock); $tbItems.BringToFront()
 $form.Controls.Add($taskbar)
+# layout pills by the clock: show grid, grid size (click to cycle 10/20/40), lock layout, reset layout
+$tbTools = New-Object Windows.Forms.FlowLayoutPanel; $tbTools.Dock = 'Right'; $tbTools.AutoSize = $true; $tbTools.WrapContents = $false; $tbTools.BackColor = [Drawing.Color]::Transparent; $tbTools.Padding = '0,9,4,0'
+$script:Pills = New-Object Collections.Generic.List[object]; $script:HotPill = $null; $pillFont = New-Object Drawing.Font('Segoe MDL2 Assets', 8.5); $pillText = New-Object Drawing.Font('Segoe UI Semibold', 7.5)
+function New-Pill([string]$id, [string]$glyph, [string]$tip, [scriptblock]$onClick, [scriptblock]$isOn, [scriptblock]$label) {
+  $p = New-Object Windows.Forms.Label; $p.Tag = @{ id = $id; glyph = $glyph; on = $isOn; label = $label }; $p.Size = New-Object Drawing.Size($(if ($label) { 50 } else { 30 }), 24); $p.Margin = '0,0,5,0'; $p.Cursor = [Windows.Forms.Cursors]::Hand; Set-DoubleBuffered $p
+  $script:Tip.SetToolTip($p, $tip); $p.Add_Click($onClick)
+  $p.Add_MouseEnter({ param($s) $script:HotPill = $s.Tag.id; $s.Invalidate() }); $p.Add_MouseLeave({ param($s) $script:HotPill = $null; $s.Invalidate() })
+  $p.Add_Paint({ param($s, $e) $g = $e.Graphics; $g.SmoothingMode = 'AntiAlias'; $g.TextRenderingHint = 'ClearTypeGridFit'; $t = $s.Tag; $on = [bool](& $t.on); $hot = ($script:HotPill -eq $t.id)
+    $path = Card-Path 0.5 0.5 ($s.Width - 2) ($s.Height - 2) 11
+    $top = if ($on) { [Drawing.Color]::FromArgb(48, 92, 150) } elseif ($hot) { [Drawing.Color]::FromArgb(78, 82, 94) } else { [Drawing.Color]::FromArgb(60, 63, 72) }
+    $lg = New-Object Drawing.Drawing2D.LinearGradientBrush((New-Object Drawing.RectangleF(0, 0, $s.Width, $s.Height)), $top, [Drawing.Color]::FromArgb(38, 40, 46), 90); $g.FillPath($lg, $path); $lg.Dispose()
+    $pen = New-Object Drawing.Pen($(if ($on -or $hot) { [Drawing.Color]::FromArgb(200, $accent) } else { [Drawing.Color]::FromArgb(90, 95, 108) }), 1.2); $g.DrawPath($pen, $path); $pen.Dispose(); $path.Dispose()
+    $br = New-Object Drawing.SolidBrush($(if ($on -or $hot) { [Drawing.Color]::White } else { $dim })); $sf = New-Object Drawing.StringFormat; $sf.Alignment = 'Center'; $sf.LineAlignment = 'Center'
+    if ($t.label) { $g.DrawString($t.glyph, $pillFont, $br, (New-Object Drawing.RectangleF(4, 1, 18, ($s.Height - 2))), $sf); $g.DrawString([string](& $t.label), $pillText, $br, (New-Object Drawing.RectangleF(20, 0, ($s.Width - 24), ($s.Height - 1))), $sf) }
+    else { $g.DrawString($t.glyph, $pillFont, $br, (New-Object Drawing.RectangleF(0, 1, $s.Width, ($s.Height - 2))), $sf) }
+    $br.Dispose(); $sf.Dispose() })
+  [void]$tbTools.Controls.Add($p); $script:Pills.Add($p); $p }
+[void](New-Pill 'grid' ([string][char]0xE80A) 'Show grid (Ctrl+G)' { $showGrid.Checked = -not $showGrid.Checked } { $showGrid.Checked } $null)
+[void](New-Pill 'size' ([string][char]0xE8A9) 'Grid size: click to cycle 10, 20 and 40 px' { $i = $gridBox.SelectedIndex; $gridBox.SelectedIndex = ($i + 1) % $gridBox.Items.Count } { $false } { "$($gridBox.SelectedItem)px" })
+[void](New-Pill 'lock' ([string][char]0xE72E) 'Lock layout (Ctrl+L)' { $lock.Checked = -not $lock.Checked } { $lock.Checked } $null)
+[void](New-Pill 'reset' ([string][char]0xE72C) 'Reset layout (Ctrl+R)' { $reset.PerformClick() } { $false } $null)
+$pillRefresh = { foreach ($p in $script:Pills) { $p.Invalidate() } }
+$showGrid.Add_CheckedChanged($pillRefresh); $lock.Add_CheckedChanged($pillRefresh); $gridBox.Add_SelectedIndexChanged($pillRefresh)
+$taskbar.Controls.Add($tbTools); $taskbar.Controls.SetChildIndex($tbTools, $taskbar.Controls.GetChildIndex($tbClock)); $tbItems.BringToFront()   # docks just left of the clock
 function New-TaskButton($k) {
   $b = New-Object Windows.Forms.Label; $b.Tag = $k; $b.Size = New-Object Drawing.Size(178, 32); $b.Margin = '0,0,8,0'; $b.Cursor = [Windows.Forms.Cursors]::Hand; Set-DoubleBuffered $b
   $script:Tip.SetToolTip($b, "Restore $(Widget-Title $k)")
@@ -550,6 +575,33 @@ $foot.Controls.AddRange(@($follow, $onlyErr))
 $lw.Controls.Add($log, 0, 0); $lw.Controls.Add($foot, 0, 1)
 [void](New-Widget 'log' 'Live file operations' $lw)
 
+# ---------- widget: messages (what the app just did, its errors and backup alerts) ----------
+$mw = New-Object Windows.Forms.TableLayoutPanel; $mw.RowCount = 2; $mw.ColumnCount = 1
+[void]$mw.RowStyles.Add((New-Object Windows.Forms.RowStyle('Percent', 100))); [void]$mw.RowStyles.Add((New-Object Windows.Forms.RowStyle('AutoSize')))
+$msgs = Style (New-Object Windows.Forms.ListView); $msgs.Dock = 'Fill'; $msgs.View = 'Details'; $msgs.FullRowSelect = $true; $msgs.BorderStyle = 'None'; $msgs.HeaderStyle = 'None'; $msgs.ShowItemToolTips = $true
+[void]$msgs.Columns.Add('Time', 62); [void]$msgs.Columns.Add('', 22); [void]$msgs.Columns.Add('Message', 260)
+$mfoot = New-Object Windows.Forms.FlowLayoutPanel; $mfoot.AutoSize = $true; $mfoot.Dock = 'Fill'
+$msgErrOnly = New-Object Windows.Forms.CheckBox; $msgErrOnly.Text = 'Problems only'; $msgErrOnly.AutoSize = $true; $msgErrOnly.ForeColor = $fg
+$msgClear = New-Object Windows.Forms.LinkLabel; $msgClear.Text = 'Clear'; $msgClear.AutoSize = $true; $msgClear.LinkColor = $accent; $msgClear.Margin = '12,5,0,0'
+$mfoot.Controls.AddRange(@($msgErrOnly, $msgClear)); $mw.Controls.Add($msgs, 0, 0); $mw.Controls.Add($mfoot, 0, 1)
+[void](New-Widget 'messages' 'Messages' $mw)
+$script:MsgAll = New-Object Collections.Generic.List[object]
+function Get-MsgKind([string]$t) { if ($t -match '(?i)\berror\b|failed|could not|cannot|stopped:|not found|denied|refused') { 'error' } elseif ($t -match '(?i)^alert:|nearly full|overdue|has not') { 'alert' } else { 'info' } }
+function Show-Msg($m) { $it = New-Object Windows.Forms.ListViewItem($m.t.ToString('HH:mm:ss')); [void]$it.SubItems.Add($(switch ($m.k) { 'error' { [string][char]0x2716 } 'alert' { [string][char]0x26A0 } default { [string][char]0x2022 } }))
+  [void]$it.SubItems.Add($(if ($m.n -gt 1) { "$($m.text)   (x$($m.n))" } else { $m.text })); $it.ToolTipText = $m.text; $it.Tag = $m
+  $it.ForeColor = $(switch ($m.k) { 'error' { [Drawing.Color]::FromArgb(255, 120, 110) } 'alert' { [Drawing.Color]::FromArgb(255, 190, 90) } default { $fg } }); $msgs.Items.Insert(0, $it) }
+function Fill-Msgs { $msgs.BeginUpdate(); $msgs.Items.Clear(); foreach ($m in $script:MsgAll) { if (-not $msgErrOnly.Checked -or $m.k -ne 'info') { Show-Msg $m } }; $msgs.EndUpdate() }
+function Add-Message([string]$text, [string]$kind) { $text = $text.Trim(); if (-not $text -or $text -eq 'Ready') { return }; if (-not $kind) { $kind = Get-MsgKind $text }
+  $last = if ($script:MsgAll.Count) { $script:MsgAll[$script:MsgAll.Count - 1] }
+  if ($last -and $last.text -eq $text) { $last.n++; $last.t = Get-Date; if ($msgs.Items.Count -and $msgs.Items[0].Tag -eq $last) { $msgs.Items[0].Text = $last.t.ToString('HH:mm:ss'); $msgs.Items[0].SubItems[2].Text = "$text   (x$($last.n))" }; return }
+  $m = @{ t = Get-Date; text = $text; k = $kind; n = 1 }; $script:MsgAll.Add($m); while ($script:MsgAll.Count -gt 500) { $script:MsgAll.RemoveAt(0) }
+  if (-not $msgErrOnly.Checked -or $kind -ne 'info') { Show-Msg $m; while ($msgs.Items.Count -gt 500) { $msgs.Items.RemoveAt($msgs.Items.Count - 1) } }
+  if ($kind -eq 'error') { try { Add-Content -LiteralPath (Join-Path $script:AppHome 'errors.log') -Value ('{0:yyyy-MM-dd HH:mm:ss}  {1}' -f $m.t, $text) -Encoding UTF8 } catch {} } }
+$status.Add_TextChanged({ Add-Message $status.Text })
+$msgErrOnly.Add_CheckedChanged({ Fill-Msgs }); $msgClear.Add_LinkClicked({ $script:MsgAll.Clear(); $msgs.Items.Clear() })
+$msgs.Add_DoubleClick({ if ($msgs.SelectedItems.Count) { Show-Info 'Message' ("{0:yyyy-MM-dd HH:mm:ss}`r`n`r`n{1}" -f $msgs.SelectedItems[0].Tag.t, $msgs.SelectedItems[0].Tag.text) } })
+$msgs.Add_Resize({ if ($msgs.ClientSize.Width -gt 120) { $msgs.Columns[2].Width = [math]::Max(200, $msgs.ClientSize.Width - 90) } })
+
 
 # ---------- updates ----------
 function Color-For($act) {
@@ -590,7 +642,7 @@ function Update-Log {
       if ($row[0] -match 'move|copy|restore' -and $sd -and $dd -and $sd -ne $dd) { Add-Flow $sd $dd $(if ($row[0] -match 'copy') { 'copying' } else { 'moving' }) $(if ($row[0] -match 'copy') { [Drawing.Color]::FromArgb(120, 210, 140) } else { [Drawing.Color]::FromArgb(90, 170, 255) }) }
       elseif ($row[0] -match 'remove|delete|REMOVED' -and $sd) { $script:DelPulse[$sd] = Get-Date } } }
   if (-not $new.Count) { return }
-  $take = if ($new.Count -gt 400) { $new.GetRange($new.Count - 400, 400) } else { $new }
+  $take = $new; if ($new.Count -gt 400) { $take = $new.GetRange($new.Count - 400, 400) }   # not "$take = if ...": that unrolls a list of one
   foreach ($x in $new) { $a = $x[1][0]; if (-not $script:Counts[$a]) { $script:Counts[$a] = 0 }; $script:Counts[$a]++ }
   $log.BeginUpdate()
   foreach ($x in $take) { $row = $x[1]; if ($onlyErr.Checked -and $row[0] -notmatch 'error') { continue }
@@ -1253,11 +1305,11 @@ function Get-DriveHealth {
 function Show-Results($res) {
   $f = New-Object Windows.Forms.Form; $f.Text = "$($res.title) - $($script:AppName)"; $f.Size = New-Object Drawing.Size(1100, 680); $f.StartPosition = 'CenterParent'; $f.BackColor = $bg; $f.ForeColor = $fg; $f.Font = $font; if ($form.Icon) { $f.Icon = $form.Icon }
   $top = New-Object Windows.Forms.Label; $top.Dock = 'Top'; $top.Height = 54; $top.Padding = '10,8,10,0'; $top.Text = $res.summary; $top.UseMnemonic = $false
-  $lv = New-Object Windows.Forms.ListView; $lv.Dock = 'Fill'; $lv.View = 'Details'; $lv.FullRowSelect = $true; $lv.CheckBoxes = [bool]$res.recycle; $lv.BackColor = [Drawing.Color]::FromArgb(30, 32, 38); $lv.ForeColor = $fg; $lv.BorderStyle = 'None'; $lv.HideSelection = $false
+  $lv = New-Object Windows.Forms.ListView; $lv.Dock = 'Fill'; $lv.View = 'Details'; $lv.FullRowSelect = $true; $lv.CheckBoxes = [bool]($res.recycle -or $res.checks); $lv.BackColor = [Drawing.Color]::FromArgb(30, 32, 38); $lv.ForeColor = $fg; $lv.BorderStyle = 'None'; $lv.HideSelection = $false
   foreach ($c in $res.columns) { [void]$lv.Columns.Add($c[0], $c[1]) }
   $lv.BeginUpdate(); $shade = [Drawing.Color]::FromArgb(38, 40, 47)
   foreach ($r in $res.rows) { $it = New-Object Windows.Forms.ListViewItem([string]$r.cells[0]); foreach ($x in @($r.cells | Select-Object -Skip 1)) { [void]$it.SubItems.Add([string]$x) }
-    $it.Tag = $r; $it.Checked = [bool]$r.check; if ($r.group -and $r.group % 2) { $it.BackColor = $shade }; if (-not $r.canCheck -and $res.recycle) { $it.ForeColor = $dim }; [void]$lv.Items.Add($it) }
+    $it.Tag = $r; $it.Checked = [bool]$r.check; if ($r.group -and $r.group % 2) { $it.BackColor = $shade }; if (-not $r.canCheck -and ($res.recycle -or $res.checks)) { $it.ForeColor = $dim }; [void]$lv.Items.Add($it) }
   $lv.EndUpdate(); $lv.Add_ItemCheck({ param($s, $e) if (-not $s.Items[$e.Index].Tag.canCheck) { $e.NewValue = $e.CurrentValue } })
   $lv.Add_MouseUp({ param($s, $e) if ($e.Button -eq 'Right') { Show-ResultsMenu $s $e } })
   if ($res.preview) {   # photo preview of the selected row
@@ -1268,7 +1320,7 @@ function Show-Results($res) {
   $bot = New-Object Windows.Forms.FlowLayoutPanel; $bot.Dock = 'Bottom'; $bot.Height = 46; $bot.Padding = '8,8,8,0'; $bot.BackColor = $panel
   $info = New-Object Windows.Forms.Label; $info.AutoSize = $true; $info.Margin = '12,8,0,0'; $info.ForeColor = $dim
   function Checked-Rows { @($lv.CheckedItems | ForEach-Object { $_.Tag } | Where-Object { $_.canCheck }) }
-  $upd = { $c = @($lv.CheckedItems | ForEach-Object { $_.Tag }); $sz = 0.0; foreach ($x in $c) { $sz += $x.size }; $info.Text = $(if ($res.recycle) { '{0:N0} checked ({1})' -f $c.Count, (Fmt-Bytes $sz) } else { '{0:N0} rows' -f $lv.Items.Count }) }.GetNewClosure()
+  $upd = { $c = @($lv.CheckedItems | ForEach-Object { $_.Tag }); $sz = 0.0; foreach ($x in $c) { $sz += $x.size }; $info.Text = $(if ($res.recycle -or $res.checks) { '{0:N0} checked ({1})' -f $c.Count, (Fmt-Bytes $sz) } else { '{0:N0} rows' -f $lv.Items.Count }) }.GetNewClosure()
   $lv.Add_ItemChecked($upd)
   function Btn($text, $sb) { $b = New-Object Windows.Forms.Button; $b.Text = $text; $b.AutoSize = $true; $b.FlatStyle = 'Flat'; $b.ForeColor = $fg; $b.BackColor = [Drawing.Color]::FromArgb(58, 61, 70); $b.FlatAppearance.BorderColor = [Drawing.Color]::FromArgb(90, 95, 108); $b.Margin = '0,0,8,0'; $b.Add_Click($sb); [void]$bot.Controls.Add($b); $b }
   [void](Btn 'Open location' { $it = if ($lv.SelectedItems.Count) { $lv.SelectedItems[0] } else { $null }; if ($it -and $it.Tag.path) { $p = $it.Tag.path; if (Test-Path -LiteralPath $p -PathType Container) { Start-Process explorer.exe "`"$p`"" } elseif (Test-Path -LiteralPath $p) { Start-Process explorer.exe "/select,`"$p`"" } } }.GetNewClosure())
@@ -1276,8 +1328,11 @@ function Show-Results($res) {
   [void](Btn 'Export CSV...' { $d = New-Object Windows.Forms.SaveFileDialog; $d.Filter = 'CSV (*.csv)|*.csv'; $d.FileName = ('{0}-{1:yyyy-MM-dd-HHmm}.csv' -f ($res.title -replace '\W+', '-').ToLower(), (Get-Date)); $d.InitialDirectory = (Join-Path $script:AppHome 'reports')
       if ($d.ShowDialog($f) -eq 'OK') { $q = { param($v) '"' + ([string]$v).Replace('"', '""') + '"' }; $lines = @((@($res.columns | ForEach-Object { & $q $_[0] }) -join ','))
         foreach ($it in $lv.Items) { $lines += (@($it.SubItems | ForEach-Object { & $q $_.Text }) -join ',') }; Set-Content $d.FileName $lines -Encoding UTF8; $info.Text = "Saved $($d.FileName)" } }.GetNewClosure())
+  foreach ($a in @($res.actions)) { if (-not $a) { continue }   # workflow buttons: apply a plan, restore, undo, check one kind of row ...
+    $ab = Btn $a.label { param($s) Invoke-ResultAction $s.Tag $lv $f $info $res }.GetNewClosure(); $ab.Tag = $a; if ($a.main) { $ab.BackColor = [Drawing.Color]::FromArgb(40, 90, 150) } }
   if ($res.dupes) { [void](Btn $(if ($res.preview) { 'Check all but the kept one' } else { 'Check all but the oldest' }) { foreach ($it in $lv.Items) { $it.Checked = ($it.SubItems[1].Text -notlike 'keep*') } }.GetNewClosure()) }
-  if ($res.recycle) { [void](Btn 'Uncheck all' { foreach ($it in $lv.Items) { $it.Checked = $false } }.GetNewClosure())
+  if ($res.recycle -or $res.checks) { [void](Btn 'Uncheck all' { foreach ($it in $lv.Items) { $it.Checked = $false } }.GetNewClosure()) }
+  if ($res.recycle) {
     $rb = Btn 'Send checked to Recycle Bin...' {
       $items = @($lv.CheckedItems | Where-Object { $_.Tag.canCheck -and $_.Tag.path }); if (-not $items.Count) { $info.Text = 'Nothing checked'; return }
       if ($res.dupes) { $groups = @{}; foreach ($it in $lv.Items) { $g = $it.Tag.group; if (-not $groups[$g]) { $groups[$g] = @(0, 0) }; $groups[$g][0]++; if ($it.Checked) { $groups[$g][1]++ } }
@@ -1285,8 +1340,8 @@ function Show-Results($res) {
       $sz = 0.0; foreach ($it in $items) { $sz += $it.Tag.size }
       $ok = [Windows.Forms.MessageBox]::Show($f, ("Send {0:N0} item(s), {1}, to the Recycle Bin?`r`n`r`nYou can restore them from the Recycle Bin. If something is too big for the Recycle Bin, Windows will ask before deleting it permanently." -f $items.Count, (Fmt-Bytes $sz)), 'Send to Recycle Bin', 'OKCancel', 'Question')
       if ($ok -ne 'OK') { return }
-      $paths = @($items | ForEach-Object { $_.Tag.path }); for ($i = 0; $i -lt $paths.Count; $i += 400) { [void][BPShell]::Recycle($f.Handle, [string[]]($paths[$i..([math]::Min($i + 399, $paths.Count - 1))])) }
-      $gone = 0; foreach ($it in $items) { if (-not (Test-Path -LiteralPath $it.Tag.path)) { $gone++; Write-Op 'recycle' $it.Tag.path 'Recycle Bin'; $lv.Items.Remove($it) } }
+      $paths = @($items | ForEach-Object { if ($_.Tag.paths) { $_.Tag.paths } else { $_.Tag.path } }); for ($i = 0; $i -lt $paths.Count; $i += 400) { [void][BPShell]::Recycle($f.Handle, [string[]]($paths[$i..([math]::Min($i + 399, $paths.Count - 1))])) }
+      $gone = 0; foreach ($it in $items) { $ps2 = @(if ($it.Tag.paths) { $it.Tag.paths } else { $it.Tag.path }); if (-not @($ps2 | Where-Object { Test-Path -LiteralPath $_ }).Count) { $gone++; foreach ($x in $ps2) { Write-Op 'recycle' $x 'Recycle Bin' }; $lv.Items.Remove($it) } }
       $info.Text = "Sent $gone of $($items.Count) to the Recycle Bin" + $(if ($gone -lt $items.Count) { ' (the rest were skipped or in use)' } else { '' }) }.GetNewClosure()
     $rb.ForeColor = [Drawing.Color]::FromArgb(255, 190, 150) }
   [void](Btn 'Close' { $f.Close() }.GetNewClosure()); $bot.Controls.Add($info)
@@ -1294,7 +1349,529 @@ function Show-Results($res) {
   if ($env:BP_TOOLTEST) {   # test mode: picture of the results window, a row dump, then close everything
     if ($res.preview -and $lv.Items.Count) { $lv.Items[0].Selected = $true }; $f.Refresh(); [Windows.Forms.Application]::DoEvents(); $bmp = New-Object Drawing.Bitmap($f.Width, $f.Height); $f.DrawToBitmap($bmp, (New-Object Drawing.Rectangle(0, 0, $f.Width, $f.Height))); $bmp.Save("$($env:BP_TOOLTEST)-$($res.title -replace '\W', '').png"); $bmp.Dispose()
     Set-Content "$($env:BP_TOOLTEST)-$($res.title -replace '\W', '').txt" (@($res.summary) + @($res.rows | ForEach-Object { "$([int]$_.check) $($_.cells -join ' | ')" })) -Encoding UTF8
+    # BP_TOOLAPPLY=1: press the window's Apply / Restore / Undo button with every row that can be checked checked (no confirmation), then picture the result too
+    $ap = @($res.actions | Where-Object { $_ -and $_.id -eq 'apply' }) | Select-Object -First 1
+    if ($env:BP_TOOLAPPLY -and $ap -and $res.title -notlike '*- result') { $ops = @(foreach ($it in $lv.Items) { if ($it.Tag.canCheck -and $it.Tag.op) { $it.Tag.op } })
+      if ($ops.Count) { $script:ToolTestLeft++; $f.Close(); $tt2 = New-Object Windows.Forms.Timer; $tt2.Interval = 300; $tt2.Add_Tick({ if (-not $script:ToolRun) { $this.Stop(); Start-Tool 'apply' $ap.label @() @{ ops = $ops; title = $res.title; log = $script:OpsLog; cleanup = @($res.cleanup) } } }.GetNewClosure()); $tt2.Start() } }
     $script:ToolTestLeft--; if ($script:ToolTestLeft -le 0) { $form.Close() } } }
+# shared by the workflow scans: media names (Plex / Jellyfin / Kodi style), subtitle languages, quick file hashes
+$script:ToolCommon += @'
+$VidExt = @{ '.mkv' = 1; '.mp4' = 1; '.avi' = 1; '.m4v' = 1; '.mov' = 1; '.wmv' = 1; '.mpg' = 1; '.mpeg' = 1; '.ts' = 1; '.m2ts' = 1; '.webm' = 1; '.divx' = 1 }
+$SubExt = @{ '.srt' = 1; '.ass' = 1; '.ssa' = 1; '.vtt' = 1; '.sub' = 1; '.idx' = 1; '.smi' = 1; '.sup' = 1 }
+$EditionRx = "(?i)\b(director'?s[ .]cut|extended(?:[ .](?:edition|cut))?|unrated|uncut|theatrical(?:[ .]cut)?|ultimate(?:[ .](?:edition|cut))?|final[ .]cut|special[ .]edition|imax)\b"
+function TitleCase([string]$s) { if ($s -ceq $s.ToUpper() -or $s -ceq $s.ToLower()) { (Get-Culture).TextInfo.ToTitleCase($s.ToLower()) } else { $s } }
+function SafeName([string]$s) { ($s -replace ':', ' -' -replace '[<>"/\\|?*]', '' -replace '\s+', ' ').Trim(' .') }
+function NormKey([string]$s) { ($s.ToLower() -replace '&', 'and' -replace '^(the|a|an) ', '' -replace '[^a-z0-9]', '') }
+# a release, file or folder name -> @{ title; year; edition; tv; season; episode }
+function Parse-Media([string]$stem) {
+  $s = $stem -replace '[\._]', ' ' -replace '\s+', ' '; $r = @{ title = ''; year = 0; edition = ''; tv = $false; season = 0; episode = 0; episode2 = 0 }
+  $em = [regex]::Match($s, $EditionRx); if ($em.Success) { $r.edition = TitleCase ($em.Value -replace '[ .]+', ' ' -replace "(?i)directors", "Director's") }
+  $m = [regex]::Match($s, '(?i)^(?<t>.*?)[ \-\[\(]*\bS(?<s>\d{1,2}) ?E(?<e>\d{1,3})(?:-?E(?<e2>\d{1,3}))?'); if (-not $m.Success) { $m = [regex]::Match($s, '(?i)^(?<t>.*?)[ \-]*\b(?<s>\d{1,2})x(?<e>\d{2,3})\b') }
+  if ($m.Success) { $r.tv = $true; $r.season = [int]$m.Groups['s'].Value; $r.episode = [int]$m.Groups['e'].Value; if ($m.Groups['e2'].Success) { $r.episode2 = [int]$m.Groups['e2'].Value }; $s = $m.Groups['t'].Value }
+  $ys = [regex]::Matches($s, '(?<![0-9])((?:19|20)\d\d)(?![0-9])'); $cut = $s.Length
+  foreach ($y in $ys) { if ($y.Index -gt 0) { $r.year = [int]$y.Value; $cut = $y.Index } }   # the last year that is not the whole title (2001 A Space Odyssey 1968)
+  $t = $s.Substring(0, $cut) -replace '\[[^\]]*\]|\{[^}]*\}', '' -replace $EditionRx, '' -replace '(?i)\b(remastered|repack|proper|rerip|internal|limited|complete|1080p|720p|2160p|4k|bluray|brrip|bdrip|web[ -]?dl|webrip|hdtv|x264|x265|h ?264|h ?265|hevc|dvdrip|xvid|aac|ac3|dts)\b.*$', ''
+  $t = $t -replace '\(\s*\)', '' -replace '[\(\[]\s*$', '' -replace '\s+', ' '; $r.title = SafeName (TitleCase ($t.Trim(' -(['))); $r }
+function Movie-Folder($p) { '{0} ({1}){2}' -f $p.title, $p.year, $(if ($p.edition) { " {edition-$($p.edition)}" } else { '' }) }
+# subtitle language: a tag in the name (Movie.en.srt, English.srt, 2_Eng.srt), else the text itself (share of very common English words)
+$LangTags = [ordered]@{ en = 'en|eng|english'; sv = 'sv|swe|swedish'; es = 'es|spa|spanish|esp|lat|latino|castellano'; fr = 'fr|fre|fra|french'; de = 'de|ger|deu|german'; it = 'it|ita|italian'
+  pt = 'pt|por|portuguese|pt-br|ptbr|brazilian'; nl = 'nl|dut|nld|dutch'; da = 'da|dan|danish'; no = 'no|nor|norwegian|nb'; fi = 'fi|fin|finnish'; pl = 'pl|pol|polish'; ru = 'ru|rus|russian'
+  ar = 'ar|ara|arabic'; zh = 'zh|chi|zho|chinese|chs|cht'; ja = 'ja|jpn|japanese'; ko = 'ko|kor|korean'; tr = 'tr|tur|turkish'; el = 'el|gre|ell|greek'; he = 'he|heb|hebrew'; hu = 'hu|hun|hungarian'
+  cs = 'cs|cze|ces|czech'; ro = 'ro|rum|ron|romanian'; bg = 'bg|bul|bulgarian'; hr = 'hr|hrv|croatian'; sr = 'sr|srp|serbian'; id = 'id|ind|indonesian'; ms = 'ms|may|malay'; th = 'th|tha|thai'
+  vi = 'vi|vie|vietnamese'; fa = 'fa|per|persian|farsi'; uk = 'uk|ukr|ukrainian'; sl = 'sl|slv|slovenian'; et = 'et|est|estonian'; is = 'is|ice|isl|icelandic'; hi = 'hi|hin|hindi' }
+function Sub-NameLang([string]$name) { $b = [IO.Path]::GetFileNameWithoutExtension($name).ToLower() -replace '\.(\d+)$', '' -replace '[\.\s_\-](forced|sdh|hi|cc)$', ''
+  foreach ($k in $LangTags.Keys) { if ($b -match "(^|[\.\s_\-\[\(])($($LangTags[$k]))$") { return $k } }
+  foreach ($k in $LangTags.Keys) { if ($b -match "(^|[\.\s_\-\[\(])($($LangTags[$k]))([\]\)\.\s_\-]|$)") { return $k } }; '' }
+function Sub-TextIsEnglish([string]$p) { try { $t = [IO.File]::ReadAllText($p) } catch { return $null }
+  $t = ($t -replace '\d\d:\d\d:\d\d[,\.]\d+ --> .*', '' -replace '<[^>]+>|\{[^}]+\}', '').ToLower(); $total = [regex]::Matches($t, "[\p{L}']+").Count; if ($total -lt 50) { return $null }
+  ([regex]::Matches($t, "(?<![\p{L}'])(the|you|and|to|is|it|what|that|of|i|a|in|me|this|we|have|don't|i'm|it's|your|not|are)(?![\p{L}'])").Count / $total) -gt 0.15 }
+function Sub-Lang([IO.FileInfo]$f) {   # 2-letter code, '' when unknown
+  if ($f.Extension -eq '.idx') { try { $ids = @(Select-String -LiteralPath $f.FullName -Pattern '^id: (\w+)' | ForEach-Object { $_.Matches[0].Groups[1].Value }); if ($ids -contains 'en') { return 'en' }; if ($ids) { return $ids[0] } } catch {} }
+  if ($f.Extension -in '.srt', '.ass', '.ssa', '.vtt', '.smi') { $e = Sub-TextIsEnglish $f.FullName; if ($e -eq $true) { return 'en' }; $n = Sub-NameLang $f.Name; if ($e -eq $false) { return $(if ($n -and $n -ne 'en') { $n } else { 'xx' }) }; return $n }
+  Sub-NameLang $f.Name }
+$sha = [Security.Cryptography.SHA256]::Create(); $hbuf = New-Object byte[] 1MB
+function Quick-Hash([string]$p, [long]$len) { $fs = [IO.File]::Open($p, 'Open', 'Read', 'ReadWrite, Delete')   # first and last MB: enough to rule out most different files
+  try { $k = $fs.Read($hbuf, 0, $hbuf.Length); $a = [BitConverter]::ToString($sha.ComputeHash($hbuf, 0, $k)); if ($len -gt 2MB) { $fs.Position = $len - 1MB; $k = $fs.Read($hbuf, 0, $hbuf.Length); $a += [BitConverter]::ToString($sha.ComputeHash($hbuf, 0, $k)) }; $a } finally { $fs.Dispose() } }
+function Full-Hash([string]$p) { $fs = [IO.File]::Open($p, 'Open', 'Read', 'ReadWrite, Delete'); try { [BitConverter]::ToString($sha.ComputeHash($fs)) } finally { $fs.Dispose() } }
+function OpRow($cells, $op, [double]$size, [bool]$check, [string]$kind, $group) { $r = Row $cells $(if ($op.to -and $op.op -ne 'recycle') { $op.from } else { $op.from }) $size $check $true $group; $r.op = $op; $r.kind = $kind; $r }
+function InfoRow($cells, [string]$path, [double]$size, [string]$kind, $group) { $r = Row $cells $path $size $false $false $group; $r.kind = $kind; $r }
+'@
+
+# ---- apply a checked plan: moves, renames, Recycle Bin, restores, permanent deletes of backup copies; every change logged ----
+$script:ToolScripts['apply'] = @'
+param($prog, $roots, $opt)
+$pri = @{ restore = 0; move = 1; rename = 2; recycle = 3; delete = 4 }
+$ops = @($opt.ops | Sort-Object { $pri[$_.op] }); $units = 0; foreach ($o in $ops) { $units += [math]::Max(1, @($o.paths).Count) }; $done = 0
+function Log($a, $f, $t) { try { [IO.File]::AppendAllText($opt.log, ("{0}`t{1}`t{2}`r`n" -f $a, $f, $t), [Text.Encoding]::UTF8) } catch {} }
+function Move-Any([string]$from, [string]$to) { $par = Split-Path $to -Parent; if ($par -and -not (Test-Path -LiteralPath $par)) { [void][IO.Directory]::CreateDirectory($par) }
+  if (Test-Path -LiteralPath $from -PathType Container) {
+    if ([IO.Path]::GetPathRoot($from) -ieq [IO.Path]::GetPathRoot($to)) { [IO.Directory]::Move($from, $to) }
+    else { Copy-Item -LiteralPath $from -Destination $to -Recurse -ErrorAction Stop; $a = @(Get-ChildItem -LiteralPath $from -Recurse -File -Force).Count; $b = @(Get-ChildItem -LiteralPath $to -Recurse -File -Force).Count
+      if ($a -ne $b) { throw "copy incomplete ($b of $a files); the original was kept" }; Remove-Item -LiteralPath $from -Recurse -Force } }
+  else { [IO.File]::Move($from, $to) } }
+$rows = New-Object Collections.Generic.List[object]; $ok = 0; $skip = 0; $fail = 0; $moved = New-Object Collections.Generic.List[string]
+foreach ($o in $ops) { $res = 'done'
+  try { switch ($o.op) {
+      { $_ -in 'move', 'rename' } { if (-not (Test-Path -LiteralPath $o.from)) { $res = 'skipped: no longer there' } elseif (Test-Path -LiteralPath $o.to) { $res = 'skipped: something with that name is already there' }
+        else { Move-Any $o.from $o.to; if ($o.then) { Move-Any $o.to $o.then; Log $o.op $o.from $o.then } else { Log $o.op $o.from $o.to }; $moved.Add((Split-Path $o.from -Parent)) } }   # 'then': a rename that only changes letter case goes through a temporary name
+      'restore' { if (-not (Test-Path -LiteralPath $o.from)) { $res = 'skipped: no longer in the Recycle Bin' } elseif (Test-Path -LiteralPath $o.to) { $res = 'skipped: something is already at the original location' }
+        else { Move-Any $o.from $o.to; if ($o.ifile) { try { [IO.File]::Delete($o.ifile) } catch {} }; Log 'restore' 'Recycle Bin' $o.to } }
+      'recycle' { $ps = @($(if ($o.paths) { $o.paths } else { $o.from }) | Where-Object { Test-Path -LiteralPath $_ })
+        if (-not $ps.Count) { $res = 'skipped: no longer there' } else { for ($i = 0; $i -lt $ps.Count; $i += 400) { [void][BPShell]::Recycle([IntPtr]::Zero, [string[]]($ps[$i..([math]::Min($i + 399, $ps.Count - 1))])) }
+          $left = @($ps | Where-Object { Test-Path -LiteralPath $_ }).Count; foreach ($p in $ps) { if (-not (Test-Path -LiteralPath $p)) { Log 'recycle' $p 'Recycle Bin' } }; if ($left) { $res = "partly done: $left item(s) were in use or skipped" } } }
+      'delete' { $n = 0; $bad = 0; foreach ($p in @($o.paths)) { $done++; P ("{0}/{1} deleting backup copies" -f $done, $units); try { [IO.File]::Delete($p); $n++ } catch { $bad++ } }
+        $done--; Log 'delete-permanently' ("{0} ({1:N0} files)" -f $o.from, $n) ''; if ($bad) { $res = "partly done: $bad file(s) could not be deleted" }
+        # remove the folders this left empty, deepest first
+        $dirs = @($o.paths | ForEach-Object { Split-Path $_ -Parent } | Select-Object -Unique | Sort-Object { - $_.Length }); foreach ($d in $dirs) { $x = $d; while ($x -and (Test-Path -LiteralPath $x) -and -not [IO.Directory]::EnumerateFileSystemEntries($x).GetEnumerator().MoveNext()) { try { [IO.Directory]::Delete($x) } catch { break }; $x = Split-Path $x -Parent } } } }
+  } catch { $res = "failed: $($_.Exception.Message)" }
+  if ($res -eq 'done') { $ok++ } elseif ($res -like 'skipped*') { $skip++ } else { $fail++ }
+  $rows.Add((Row @($res, $o.op, $o.from, $(if ($o.to) { $o.to } else { '' })) $(if ($o.to -and $res -eq 'done') { $o.to } else { $o.from }) 0 $false $false $(if ($res -eq 'done') { 0 } else { 1 })))
+  if ($o.op -ne 'delete') { $done += [math]::Max(1, @($o.paths).Count) }; P ("{0}/{1} applying {2}" -f $done, $units, $opt.title) }
+# folders the moves emptied (inside the scanned folders only)
+$cleaned = 0; foreach ($root in @($opt.cleanup | Where-Object { $_ })) { $rt = $root.TrimEnd('\')
+  foreach ($d in @($moved | Select-Object -Unique | Sort-Object { - $_.Length })) { $x = $d; while ($x -and $x.TrimEnd('\') -ne $rt -and $x.StartsWith($rt + '\', [StringComparison]::OrdinalIgnoreCase) -and (Test-Path -LiteralPath $x)) {
+      $left = @(Get-ChildItem -LiteralPath $x -Recurse -File -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -notin 'desktop.ini', 'Thumbs.db', '.DS_Store' -and $_.Extension -notin '.nfo', '.txt', '.url', '.jpg', '.png', '.sfv' })
+      if ($left.Count) { break }; try { [void][BPShell]::Recycle([IntPtr]::Zero, [string[]]@($x)); if (-not (Test-Path -LiteralPath $x)) { $cleaned++; Log 'recycle' $x 'Recycle Bin (left empty)' } } catch {}; $x = Split-Path $x -Parent } } }
+P ("DONE {0:N0} done, {1:N0} skipped, {2:N0} failed" -f $ok, $skip, $fail) -Now
+@{ title = "$($opt.title) - result"; columns = @(@('Result', 260), @('Action', 80), @('From', 470), @('To', 470)); rows = @($rows | Sort-Object { $_.group }); recycle = $false
+   summary = ("{0:N0} done, {1:N0} skipped, {2:N0} failed.{3} Every change is in the operations log." -f $ok, $skip, $fail, $(if ($cleaned) { " $cleaned emptied folder(s) (holding only leftovers like .nfo files and posters) went to the Recycle Bin." } else { '' })) }
+'@
+
+# ---- File History diagnosis: sets of copies by time; finds the 'every run copies everything again' failure ----
+$script:ToolScripts['fhdiag'] = @'
+param($prog, $roots, $opt)
+$data = $roots[0]; $re = New-Object Text.RegularExpressions.Regex(' \((\d{4})_(\d\d)_(\d\d) (\d\d)_\d\d_\d\d UTC\)'); $sets = @{}; $n = 0; $other = 0; $all = 0.0
+foreach ($f in (Walk $data)) { $n++; $all += $f.Length; $m = $re.Match($f.Name)
+  if ($m.Success) { $g = $m.Groups; $k = '{0}-{1}-{2} {3}:00 UTC' -f $g[1].Value, $g[2].Value, $g[3].Value, $g[4].Value; $s = $sets[$k]
+    if (-not $s) { $s = @{ k = $k; n = 0; size = 0.0; paths = New-Object Collections.Generic.List[string] }; $sets[$k] = $s }; $s.n++; $s.size += $f.Length; $s.paths.Add($f.FullName) } else { $other++ }
+  P ("0/1 reading backup copies: {0:N0} ({1})" -f $n, (FmtB $all)) }
+$list = @($sets.Values | Sort-Object { $_.k }); $big = $list | Sort-Object { - $_.n } | Select-Object -First 1
+$repeat = @($list | Where-Object { $big -and $_ -ne $big -and $_.n -ge 0.5 * $big.n })
+# when did a run last finish? File History's own event log keeps "protected up to" times
+$events = @(); try { $events = @(Get-WinEvent -LogName 'Microsoft-Windows-FileHistory-Core/WHC' -MaxEvents 400 -ErrorAction Stop) } catch {}
+$prot = $null; foreach ($e in $events) { try { foreach ($d in ([xml]$e.ToXml()).Event.EventData.Data) { if ($d.Name -match 'ProtectedUpTo' -and $d.'#text') { $t = $null; if ([DateTime]::TryParse($d.'#text', [ref]$t) -and (-not $prot -or $t -gt $prot)) { $prot = $t } } } } catch {} }
+$rows = New-Object Collections.Generic.List[object]; $gi = 0
+foreach ($s in $list) { $gi++; $kind = if ($s -eq $big) { 'keep' } elseif ($repeat -contains $s) { 'repeat' } else { 'changes' }
+  $label = switch ($kind) { 'keep' { 'Most complete set - keep' } 'repeat' { 'Repeated full copy' } default { 'Changed files' } }
+  $r = Row @($s.k, $label, ('{0:N0}' -f $s.n), (FmtB $s.size)) $data $s.size $false ($kind -ne 'keep') $gi; $r.paths = $s.paths; $r.kind = $kind; $rows.Add($r) }
+P ("DONE {0:N0} sets of copies, {1}" -f $list.Count, (FmtB $all)) -Now
+$diag = if ($repeat.Count -ge 2) { "PROBLEM: File History copied (nearly) everything again {0} more time(s): its runs are not finishing, so each run starts over and the drive fills up. Fix: Backup > Start File History over, then come back here, check the repeated full copies and delete them." -f $repeat.Count }
+  elseif ($repeat.Count -eq 1) { 'One repeated full copy: this can be a one-off (for example after files were moved or renamed). Run this again after the next few backups; if more appear, File History is not finishing its runs.' }
+  elseif ($list.Count) { 'Healthy: one full set of copies, then smaller sets of changed files.' } else { 'No File History copies were found in this folder.' }
+$protTxt = if ($opt.until) { " Windows says files are protected up to $($opt.until)." } elseif ($prot) { " Last finished run (event log): $prot." } else { ' The event log has no finished run.' }
+@{ title = 'Diagnose File History'; columns = @(@('Set of copies (time)', 190), @('What it is', 190), @('Files', 90), @('Size', 100)); rows = $rows; recycle = $false; checks = $true
+   summary = ("{0:N0} copies ({1}) in {2:N0} sets.{3}`r`n{4}{5}" -f $n, (FmtB $all), $list.Count, $protTxt, $diag, $(if ($opt.running) { ' (File History is backing up right now: the newest set is still growing.)' } else { '' }))
+   actions = @(@{ label = 'Check repeated full copies'; id = 'checkkind'; kind = 'repeat' }, @{ label = 'Delete checked sets permanently...'; id = 'deleteperm'; main = $true }) }
+'@
+
+# ---- holding folder: prove each file has an identical copy elsewhere before it goes ----
+$script:ToolScripts['held'] = @'
+param($prog, $roots, $opt)
+$held = $roots[0].TrimEnd('\'); $libs = @($roots | Select-Object -Skip 1)
+$skip = @('_duplicates', '_leftovers', '$recycle.bin', 'system volume information', 'recycler')
+$hf = New-Object Collections.Generic.List[object]; foreach ($f in (Walk $held)) { $hf.Add($f); P ("0/1 listing the holding folder: {0:N0} files" -f $hf.Count) }
+$sizes = New-Object 'Collections.Generic.HashSet[long]'; foreach ($f in $hf) { if ($f.Length -gt 0) { [void]$sizes.Add($f.Length) } }
+$idx = @{}; $seen = 0
+foreach ($lib in $libs) { $st = New-Object Collections.Generic.Stack[string]; $st.Push($lib)
+  while ($st.Count) { $di = New-Object IO.DirectoryInfo($st.Pop())
+    if ($di.FullName.TrimEnd('\') -ieq $held -or $di.FullName.StartsWith($held + '\', [StringComparison]::OrdinalIgnoreCase)) { continue }
+    try { foreach ($s in $di.EnumerateDirectories()) { $nm = $s.Name.ToLower(); if ($s.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }; if ($skip -contains $nm -or $nm -like 'filehistory*') { continue }; $st.Push($s.FullName) } } catch {}
+    try { foreach ($f in $di.EnumerateFiles()) { $seen++; if ($sizes.Contains($f.Length)) { $l = $idx[$f.Length]; if (-not $l) { $l = New-Object Collections.Generic.List[string]; $idx[$f.Length] = $l }; $l.Add($f.FullName) } } } catch {}
+    P ("0/1 looking for copies elsewhere: {0:N0} files" -f $seen) } }
+$qh = @{}; $fh = @{}; function QH($p, $len) { if (-not $qh.ContainsKey($p)) { $qh[$p] = try { Quick-Hash $p $len } catch { $null } }; $qh[$p] }
+function FH($p) { if (-not $fh.ContainsKey($p)) { $fh[$p] = try { Full-Hash $p } catch { $null } }; $fh[$p] }
+$rows = New-Object Collections.Generic.List[object]; $i = 0; $same = 0; $none = 0; $empty = 0; $err = 0; $sameB = 0.0; $noneB = 0.0
+foreach ($f in $hf) { $i++; P ("{0}/{1} comparing" -f $i, $hf.Count); $rel = $f.FullName.Substring($held.Length).TrimStart('\'); $kept = ''
+  try { if ($f.Length -eq 0) { $res = 'empty' }
+    else { $res = 'none'; $c = $idx[$f.Length]; if ($c) { $q = QH $f.FullName $f.Length; $full = $null
+        foreach ($p in $c) { if ((QH $p $f.Length) -ne $q) { continue }; if ($f.Length -le 2MB) { $kept = $p; break }; if (-not $full) { $full = FH $f.FullName }; if ((FH $p) -eq $full) { $kept = $p; break } }
+        if ($kept) { $res = 'same' } } } } catch { $res = 'error'; $kept = $_.Exception.Message }
+  switch ($res) { 'same' { $same++; $sameB += $f.Length; $rows.Add((Row @('Safe to remove: identical copy kept', $rel, (FmtB $f.Length), $kept) $f.FullName $f.Length $true $true 1)) }
+    'none' { $none++; $noneB += $f.Length; $rows.Add((Row @('Only copy: keep', $rel, (FmtB $f.Length), '') $f.FullName $f.Length $false $false 2)) }
+    'empty' { $empty++; $rows.Add((Row @('Empty file', $rel, '0 B', '') $f.FullName 0 $false $true 3)) }
+    default { $err++; $rows.Add((Row @('Could not read', $rel, (FmtB $f.Length), $kept) $f.FullName $f.Length $false $false 4)) } } }
+P ("DONE {0:N0} safe to remove, {1:N0} only copies" -f $same, $none) -Now
+@{ title = 'Verify holding folder'; columns = @(@('Result', 230), @('File in the holding folder', 420), @('Size', 80), @('Identical copy that stays', 470)); rows = @($rows | Sort-Object { $_.group }, { $_.cells[1] }); recycle = $true
+   summary = ("Holding folder: {0}`r`n{1:N0} files have an identical copy elsewhere (same size and SHA-256) and are checked ({2}). {3:N0} are the only copy ({4}) and cannot be checked. {5:N0} empty, {6:N0} unreadable. Compared against: {7}" -f $held, $same, (FmtB $sameB), $none, (FmtB $noneB), $empty, $err, ($libs -join '; ')) }
+'@
+
+# ---- Recycle Bin: every item of yours on every drive, read straight from the $I index files ----
+$script:ToolScripts['rbin'] = @'
+param($prog, $roots, $opt)
+$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value; $rows = New-Object Collections.Generic.List[object]; $n = 0; $sum = 0.0
+foreach ($d in [IO.DriveInfo]::GetDrives()) { if (-not $d.IsReady -or $d.DriveType -notin 'Fixed', 'Removable') { continue }; $bin = Join-Path $d.Name ('$Recycle.Bin\' + $sid); if (-not (Test-Path -LiteralPath $bin)) { continue }
+  try { foreach ($i in [IO.Directory]::EnumerateFiles($bin, '$I*')) { try { $b = [IO.File]::ReadAllBytes($i); $ver = [BitConverter]::ToInt64($b, 0); $size = [BitConverter]::ToInt64($b, 8); $when = [DateTime]::FromFileTime([BitConverter]::ToInt64($b, 16))
+        $orig = if ($ver -ge 2) { $len = [BitConverter]::ToInt32($b, 24); [Text.Encoding]::Unicode.GetString($b, 28, [math]::Max(0, ($len - 1) * 2)) } else { [Text.Encoding]::Unicode.GetString($b, 24, [math]::Min(520, $b.Length - 24)).TrimEnd([char]0) }
+        $r = Join-Path $bin ('$R' + [IO.Path]::GetFileName($i).Substring(2)); if (-not (Test-Path -LiteralPath $r)) { continue }
+        $n++; $sum += $size; $isDir = Test-Path -LiteralPath $r -PathType Container
+        $row = OpRow @([IO.Path]::GetFileName($orig), (Split-Path $orig -Parent), $when.ToString('yyyy-MM-dd HH:mm'), $(if ($isDir) { 'folder' } else { 'file' }), (FmtB $size)) @{ op = 'restore'; from = $r; to = $orig; ifile = $i } $size $false 'item' 0
+        $row.path = $orig; $row.when = $when; $rows.Add($row); P ("0/1 reading the Recycle Bin: {0:N0} items" -f $n) } catch {} } } catch {} }
+P ("DONE {0:N0} items, {1}" -f $n, (FmtB $sum)) -Now
+@{ title = 'Restore from Recycle Bin'; columns = @(@('Name', 300), @('Original location', 470), @('Deleted', 130), @('Type', 60), @('Size', 90)); rows = @($rows | Sort-Object { $_.when } -Descending); recycle = $false; checks = $true
+   summary = ("{0:N0} items of yours ({1}) in the Recycle Bins of every drive, newest first. Check what to put back and press Restore: each goes back where it was (skipped if something is already there)." -f $n, (FmtB $sum))
+   actions = @(@{ label = 'Restore checked'; id = 'apply'; main = $true }) }
+'@
+
+# ---- undo: put moved and renamed files back, newest first, from any tab-separated action/from/to log ----
+$script:ToolScripts['undo'] = @'
+param($prog, $roots, $opt)
+$lines = [IO.File]::ReadAllLines($roots[0]); $rows = New-Object Collections.Generic.List[object]; $can = 0; $k = 0
+for ($i = $lines.Count - 1; $i -ge 0 -and $rows.Count -lt 5000; $i--) { $p = $lines[$i].Split("`t"); if ($p.Count -lt 3 -or $p[0] -notmatch '(?i)move|rename') { continue }; $k++; P ("0/1 reading the log: {0:N0} moves" -f $k)
+  $a = $p[0]; $from = $p[1]; $to = $p[2]; if (-not $from -or -not $to -or $to -match '^Recycle Bin') { continue }
+  $toOk = Test-Path -LiteralPath $to; $fromFree = -not (Test-Path -LiteralPath $from)
+  if ($toOk -and $fromFree) { $can++; $rows.Add((OpRow @('Can be put back', $a, $to, $from) @{ op = 'move'; from = $to; to = $from } 0 $false 'undo' 0)) }
+  else { $rows.Add((InfoRow @($(if (-not $toOk) { 'Not where it was moved to any more' } else { 'Something is at the old place again' }), $a, $to, $from) $to 0 'info' 1)) } }
+P ("DONE {0:N0} moves can be undone" -f $can) -Now
+@{ title = 'Undo moves'; columns = @(@('State', 220), @('Action', 110), @('Now at', 470), @('Goes back to', 470)); rows = $rows; recycle = $false; checks = $true
+   summary = ("Log: {0}`r`n{1:N0} moves and renames, newest first; {2:N0} can be put back. Check them (newest first is safest when one file moved twice) and press Undo." -f $roots[0], $rows.Count, $can)
+   actions = @(@{ label = 'Undo checked moves'; id = 'apply'; main = $true }) }
+'@
+
+# ---- sort a downloads folder into the media archive: Movies\Title (Year)\, TV\Show\Season NN\, subtitles alongside ----
+$script:ToolScripts['mediasort'] = @'
+param($prog, $roots, $opt)
+$src = $roots[0].TrimEnd('\'); $mov = Join-Path $opt.archive 'Movies'; $tv = Join-Path $opt.archive 'TV'; $keep = @($opt.keep)
+$shows = @{}; if (Test-Path -LiteralPath $tv) { foreach ($d in [IO.Directory]::EnumerateDirectories($tv)) { $nm = [IO.Path]::GetFileName($d); $shows[(NormKey ($nm -replace ' \(\d{4}\)$', ''))] = $nm } }
+$all = @(Walk $src); $vids = @($all | Where-Object { $VidExt.ContainsKey($_.Extension.ToLower()) }); $rows = New-Object Collections.Generic.List[object]; $used = @{}; $i = 0; $plan = @{}
+function Junk($f) { ($VidExt.ContainsKey($f.Extension.ToLower()) -and ($f.Name -match '(?i)\bsample\b' -or $f.DirectoryName -match '(?i)\\sample$') -and $f.Length -lt 400MB) -or $f.Extension.ToLower() -in '.nfo', '.txt', '.url', '.exe', '.lnk', '.sfv', '.md5', '.torrent', '.website', '.jpg', '.jpeg', '.png', '.nzb', '.par2' }
+function Sub-Target([string]$base, [string]$lang, [string]$ext) { $t = "$base.$lang$ext"; $n = 2; while ($used[$t] -or (Test-Path -LiteralPath $t)) { $t = "$base.$lang.$n$ext"; $n++ }; $used[$t] = 1; $t }
+foreach ($v in $vids) { $i++; P ("{0}/{1} planning" -f $i, $vids.Count); if (Junk $v) { continue }
+  $stem = [IO.Path]::GetFileNameWithoutExtension($v.Name); $p = Parse-Media $stem; $dirName = [IO.Path]::GetFileName($v.DirectoryName)
+  if (-not $p.tv -and -not $p.year -and $v.DirectoryName -ne $src) { $p2 = Parse-Media $dirName; if ($p2.year -or $p2.tv) { $p = $p2; if ($p.tv -and -not $p.episode) { $p.tv = $false } } }   # name only on the folder
+  if ($p.tv) { $key = NormKey $p.title; $show = if ($shows[$key]) { $shows[$key] } else { $p.title }; $shows[$key] = $show
+    $ep = 'S{0:00}E{1:00}{2}' -f $p.season, $p.episode, $(if ($p.episode2) { '-E{0:00}' -f $p.episode2 } else { '' })
+    $dest = Join-Path $tv ("{0}\Season {1:00}\{0} - {2}{3}" -f $show, $p.season, $ep, $v.Extension.ToLower()); $kind = 'TV episode' }
+  elseif ($p.year) { $fold = Movie-Folder $p; $dest = Join-Path $mov ("{0}\{0}{1}" -f $fold, $v.Extension.ToLower()); $kind = 'Movie' }
+  else { $rows.Add((InfoRow @('No title and year found - left', $v.FullName.Substring($src.Length + 1), '', (FmtB $v.Length)) $v.FullName $v.Length 'info' 9)); continue }
+  if ($used[$dest] -or (Test-Path -LiteralPath $dest) -or ($kind -eq 'Movie' -and (Test-Path -LiteralPath (Split-Path $dest -Parent)) -and @(Get-ChildItem -LiteralPath (Split-Path $dest -Parent) -File | Where-Object { $VidExt.ContainsKey($_.Extension.ToLower()) }).Count)) {
+    $ex = @(Get-ChildItem -LiteralPath (Split-Path $dest -Parent) -File -ErrorAction SilentlyContinue | Where-Object { $VidExt.ContainsKey($_.Extension.ToLower()) } | Sort-Object Length -Descending) | Select-Object -First 1
+    $rows.Add((InfoRow @("Already in the archive ($(if ($ex) { FmtB $ex.Length } else { '?' }) there) - left", $v.FullName.Substring($src.Length + 1), $dest, (FmtB $v.Length)) $v.FullName $v.Length 'dupe' 8)); continue }
+  $used[$dest] = 1; $plan[$v.FullName] = $dest
+  $rows.Add((OpRow @("Move ($kind)", $v.FullName.Substring($src.Length + 1), $dest, (FmtB $v.Length)) @{ op = 'move'; from = $v.FullName; to = $dest } $v.Length $true 'move' 1))
+  # subtitles: same name, or in this folder / a Subs folder when it holds just this one video
+  $alone = @($vids | Where-Object { $_.DirectoryName -eq $v.DirectoryName -and -not (Junk $_) }).Count -eq 1
+  $subs = @($all | Where-Object { $SubExt.ContainsKey($_.Extension.ToLower()) -and ($_.Name.StartsWith($stem, [StringComparison]::OrdinalIgnoreCase) -or ($alone -and ($_.DirectoryName -eq $v.DirectoryName -or $_.DirectoryName -match ('^' + [regex]::Escape($v.DirectoryName) + '\\subs?(\\|$)')))) })
+  foreach ($s in $subs) { if ($plan.ContainsKey($s.FullName)) { continue }; $lang = Sub-Lang $s; if (-not $lang) { $lang = 'en' }
+    if ($keep.Count -and $keep -notcontains $lang) { $plan[$s.FullName] = 'x'; $rows.Add((OpRow @("Subtitle in another language ($lang) - recycle", $s.FullName.Substring($src.Length + 1), '', (FmtB $s.Length)) @{ op = 'recycle'; from = $s.FullName } $s.Length $true 'sub-other' 3)); continue }
+    $t = Sub-Target ($dest.Substring(0, $dest.Length - [IO.Path]::GetExtension($dest).Length)) $lang $s.Extension.ToLower(); $plan[$s.FullName] = $t
+    $rows.Add((OpRow @("Move subtitle ($lang)", $s.FullName.Substring($src.Length + 1), $t, (FmtB $s.Length)) @{ op = 'move'; from = $s.FullName; to = $t } $s.Length $true 'move' 2)) } }
+foreach ($f in $all) { if ($plan.ContainsKey($f.FullName)) { continue }
+  if (Junk $f) { $rows.Add((OpRow @('Leftover (sample, .nfo, poster ...) - recycle', $f.FullName.Substring($src.Length + 1), '', (FmtB $f.Length)) @{ op = 'recycle'; from = $f.FullName } $f.Length $true 'junk' 4)) }
+  elseif (-not $VidExt.ContainsKey($f.Extension.ToLower())) { $rows.Add((InfoRow @('Not a video - left', $f.FullName.Substring($src.Length + 1), '', (FmtB $f.Length)) $f.FullName $f.Length 'info' 9)) } }
+$mv = @($rows | Where-Object { $_.kind -eq 'move' }).Count; P ("DONE {0:N0} moves planned" -f $mv) -Now
+@{ title = 'Sort into media archive'; columns = @(@('Plan', 300), @('In the downloads folder', 420), @('Goes to', 470), @('Size', 80)); rows = @($rows | Sort-Object { $_.group }, { $_.cells[1] }); recycle = $false; checks = $true; cleanup = @($src)
+   summary = ("From {0} into {1}. {2:N0} moves planned (checked); leftovers and other-language subtitles go to the Recycle Bin; anything already in the archive or without a title and year is left. Untick anything you want to keep as it is, then press Apply." -f $src, $opt.archive, $mv)
+   actions = @(@{ label = 'Apply checked'; id = 'apply'; main = $true }) }
+'@
+
+# ---- tidy a movie library: Title (Year) {edition-X} folders, one copy per movie, loose subtitles filed, TV moved out ----
+$script:ToolScripts['movietidy'] = @'
+param($prog, $roots, $opt)
+$mov = $roots[0].TrimEnd('\'); $tv = $opt.tv; $rows = New-Object Collections.Generic.List[object]; $dirs = @([IO.Directory]::GetDirectories($mov)); $i = 0; $byKey = @{}; $newName = @{}; $bestDir = @{}
+foreach ($d in $dirs) { $i++; P ("{0}/{1} looking at movie folders" -f $i, $dirs.Count); $nm = [IO.Path]::GetFileName($d)
+  $vids = @(Get-ChildItem -LiteralPath $d -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $VidExt.ContainsKey($_.Extension.ToLower()) -and $_.Name -notmatch '(?i)\bsample\b' -and $_.FullName -notmatch '(?i)\\(featurettes|extras|behind the scenes|deleted scenes)\\' })
+  if (-not $vids.Count) { continue }
+  $eps = @($vids | Where-Object { (Parse-Media ([IO.Path]::GetFileNameWithoutExtension($_.Name))).tv })
+  if ($tv -and $eps.Count -and $eps.Count -eq $vids.Count) {   # a folder of TV episodes inside Movies
+    foreach ($e in $eps) { $p = Parse-Media ([IO.Path]::GetFileNameWithoutExtension($e.Name)); $show = if ($p.title) { $p.title } else { (Parse-Media $nm).title }
+      $dest = Join-Path $tv ("{0}\Season {1:00}\{0} - S{1:00}E{2:00}{3}" -f $show, $p.season, $p.episode, $e.Extension.ToLower())
+      $rows.Add((OpRow @('TV episode - move to TV', $e.FullName.Substring($mov.Length + 1), $dest, (FmtB $e.Length)) @{ op = 'move'; from = $e.FullName; to = $dest } $e.Length $true 'tv' 1)) }; continue }
+  $p = Parse-Media $nm; if (-not $p.year) { $main = $vids | Sort-Object Length -Descending | Select-Object -First 1; $p = Parse-Media ([IO.Path]::GetFileNameWithoutExtension($main.Name)) }
+  $size = 0.0; foreach ($v in $vids) { $size += $v.Length }
+  if (-not $p.year -or -not $p.title) { $rows.Add((InfoRow @('No year found - left as it is', $nm, '', (FmtB $size)) $d $size 'info' 9)); continue }
+  $tidy = Movie-Folder $p; $key = '{0}|{1}|{2}' -f (NormKey $p.title), $p.year, $p.edition.ToLower(); if (-not $byKey[$key]) { $byKey[$key] = New-Object Collections.Generic.List[object] }
+  $byKey[$key].Add(@{ dir = $d; name = $nm; tidy = $tidy; size = $size }) }
+foreach ($k in $byKey.Keys) { $g = @($byKey[$k] | Sort-Object { - $_.size }); $best = $g[0]
+  foreach ($x in ($g | Select-Object -Skip 1)) { $rows.Add((OpRow @("Smaller copy of $($best.tidy) ($(FmtB $best.size) kept) - recycle", $x.name, '', (FmtB $x.size)) @{ op = 'recycle'; from = $x.dir } $x.size $false 'dupe' 3)) }
+  $newName[(NormKey $best.tidy)] = $best.tidy; $bestDir[$k] = $best.dir
+  if ($best.name -cne $best.tidy) { $to = Join-Path $mov $best.tidy
+    if ((Test-Path -LiteralPath $to) -and $best.name -ine $best.tidy) { $rows.Add((InfoRow @('Tidy name is taken by another folder - left', $best.name, $best.tidy, (FmtB $best.size)) $best.dir $best.size 'info' 9)) }
+    else { $op = if ($best.name -ieq $best.tidy) { @{ op = 'rename'; from = $best.dir; to = "$($best.dir).tidy-tmp"; then = $to } } else { @{ op = 'rename'; from = $best.dir; to = $to } }
+      $rows.Add((OpRow @('Rename folder', $best.name, $best.tidy, (FmtB $best.size)) $op $best.size $true 'rename' 2)) } } }
+# loose files at the top: subtitles go into their movie's folder, under the folder's present name (folders are renamed after files move)
+$folders = @{}; foreach ($k in $bestDir.Keys) { $q = $k.Split('|'); if (-not $folders["$($q[0])|$($q[1])"] -or -not $q[2]) { $folders["$($q[0])|$($q[1])"] = $bestDir[$k] }; if (-not $folders[$q[0]]) { $folders[$q[0]] = $bestDir[$k] } }   # the copy that is kept, not a smaller duplicate
+foreach ($f in [IO.Directory]::GetFiles($mov)) { $fi = New-Object IO.FileInfo($f); if ($fi.Name -in 'desktop.ini', 'Thumbs.db') { continue }; $stem = [IO.Path]::GetFileNameWithoutExtension($fi.Name) -replace '\.[a-z]{2,3}$', ''; $p = Parse-Media $stem
+  $d = if ($p.year) { $folders["$(NormKey $p.title)|$($p.year)"] } else { $null }; if (-not $d) { $d = $folders[(NormKey $p.title)] }
+  if ($SubExt.ContainsKey($fi.Extension.ToLower())) { if (-not $d) { $rows.Add((InfoRow @('Subtitle with no matching movie - left', $fi.Name, '', (FmtB $fi.Length)) $f $fi.Length 'info' 9)); continue }
+    $lang = Sub-Lang $fi; if (-not $lang) { $lang = 'en' }; $fn = [IO.Path]::GetFileName($d); $pp = Parse-Media $fn; $tidy = if ($pp.year) { Movie-Folder $pp } else { $fn }
+    $t = Join-Path $d "$tidy.$lang$($fi.Extension.ToLower())"; $n = 2; while (Test-Path -LiteralPath $t) { $t = Join-Path $d "$tidy.$lang.$n$($fi.Extension.ToLower())"; $n++ }
+    $rows.Add((OpRow @("Subtitle ($lang) into its movie folder", $fi.Name, $t, (FmtB $fi.Length)) @{ op = 'move'; from = $f; to = $t } $fi.Length $true 'move' 1)) }
+  elseif ($VidExt.ContainsKey($fi.Extension.ToLower()) -and $p.year -and -not $p.tv) { $fold = Movie-Folder $p; $t = Join-Path $mov "$fold\$fold$($fi.Extension.ToLower())"
+    if (Test-Path -LiteralPath (Join-Path $mov $fold)) { $rows.Add((InfoRow @('Loose video; a folder for it already exists - left', $fi.Name, $fold, (FmtB $fi.Length)) $f $fi.Length 'dupe' 9)) }
+    else { $rows.Add((OpRow @('Loose video into its own folder', $fi.Name, $t, (FmtB $fi.Length)) @{ op = 'move'; from = $f; to = $t } $fi.Length $true 'move' 1)) } } }
+$ren = @($rows | Where-Object { $_.kind -eq 'rename' }).Count; $dup = @($rows | Where-Object { $_.kind -eq 'dupe' -and $_.canCheck }).Count; P ("DONE {0:N0} renames, {1:N0} duplicate copies" -f $ren, $dup) -Now
+@{ title = 'Tidy movie library'; columns = @(@('Plan', 330), @('Now', 380), @('Becomes', 470), @('Size', 80)); rows = @($rows | Sort-Object { $_.group }, { $_.cells[1] }); recycle = $false; checks = $true
+   summary = ("{0}: {1:N0} folder renames to 'Title (Year)' (with {{edition-...}} for cuts), file moves and TV moves are checked. {2:N0} smaller copies of a movie are listed but NOT checked: press 'Check smaller copies' to recycle them and keep only the largest. Files move first, then folders are renamed, then copies are recycled." -f $mov, $ren, $dup)
+   actions = @(@{ label = 'Check smaller copies'; id = 'checkkind'; kind = 'dupe' }, @{ label = 'Apply checked'; id = 'apply'; main = $true }) }
+'@
+
+# ---- subtitles in languages you do not keep ----
+$script:ToolScripts['subs'] = @'
+param($prog, $roots, $opt)
+$keep = @($opt.keep); $all = New-Object Collections.Generic.List[object]; $n = 0
+foreach ($r in $roots) { foreach ($f in (Walk $r)) { $n++; if ($SubExt.ContainsKey($f.Extension.ToLower())) { $all.Add($f) }; P ("0/1 looking for subtitles: {0:N0} files" -f $n) } }
+$idxLang = @{}; foreach ($f in $all) { if ($f.Extension -eq '.idx') { $idxLang[$f.FullName.Substring(0, $f.FullName.Length - 4)] = Sub-Lang $f } }
+$rows = New-Object Collections.Generic.List[object]; $i = 0; $drop = 0; $dropB = 0.0; $kept = 0; $unk = 0
+foreach ($f in $all) { $i++; P ("{0}/{1} reading subtitles" -f $i, $all.Count); $base = $f.FullName.Substring(0, $f.FullName.Length - $f.Extension.Length)
+  $lang = if ($f.Extension -eq '.sub' -and $idxLang.ContainsKey($base)) { $idxLang[$base] } else { Sub-Lang $f }   # VobSub .sub follows its .idx
+  if (-not $lang) { $unk++; $rows.Add((InfoRow @('Language unknown - kept', $f.FullName, '', (FmtB $f.Length)) $f.FullName $f.Length 'info' 2)); continue }
+  if ($keep -contains $lang) { $kept++; continue }
+  $drop++; $dropB += $f.Length; $rows.Add((OpRow @("Other language ($(if ($lang -eq 'xx') { 'not English' } else { $lang }))", $f.FullName, '', (FmtB $f.Length)) @{ op = 'recycle'; from = $f.FullName } $f.Length $true 'other' 1)) }
+P ("DONE {0:N0} subtitles in other languages" -f $drop) -Now
+@{ title = 'Subtitles in other languages'; columns = @(@('Language', 220), @('Subtitle', 700), @('', 10), @('Size', 80)); rows = @($rows | Sort-Object { $_.group }, { $_.cells[1] }); recycle = $true; checks = $true
+   summary = ("{0:N0} subtitle files: {1:N0} in the languages you keep ({2}), {3:N0} in other languages ({4}, checked), {5:N0} whose language could not be told (kept). The language comes from the file name, or from the text when the name does not say." -f $all.Count, $kept, ($keep -join ', '), $drop, (FmtB $dropB), $unk) }
+'@
+
+# ---- videos that have no subtitles in your language, neither beside them nor built in ----
+$script:ToolScripts['nosubs'] = @'
+param($prog, $roots, $opt)
+$keep = @($opt.keep); $codes = @{ en = 'eng|en|english'; sv = 'swe|sv'; es = 'spa|es'; fr = 'fre|fra|fr'; de = 'ger|deu|de'; it = 'ita|it'; nl = 'dut|nld|nl'; da = 'dan|da'; no = 'nor|nob|no'; fi = 'fin|fi'; pt = 'por|pt' }
+$want = ($keep | ForEach-Object { if ($codes[$_]) { $codes[$_] } else { $_ } }) -join '|'; $ff = $opt.ffprobe
+$vids = New-Object Collections.Generic.List[object]; $subs = @{}; $n = 0
+foreach ($r in $roots) { foreach ($f in (Walk $r)) { $n++; $e = $f.Extension.ToLower(); if ($VidExt.ContainsKey($e) -and $f.Name -notmatch '(?i)\bsample\b' -and $f.FullName -notmatch '(?i)\\(featurettes|extras)\\') { $vids.Add($f) } elseif ($SubExt.ContainsKey($e)) { $l = $subs[$f.DirectoryName]; if (-not $l) { $l = New-Object Collections.Generic.List[object]; $subs[$f.DirectoryName] = $l }; $l.Add($f) }; P ("0/1 looking for videos: {0:N0} files" -f $n) } }
+$rows = New-Object Collections.Generic.List[object]; $i = 0; $ext = 0; $emb = 0; $none = 0
+foreach ($v in $vids) { $i++; P ("{0}/{1} checking videos{2}" -f $i, $vids.Count, $(if ($ff) { ' (and their built-in tracks)' } else { '' })); $stem = [IO.Path]::GetFileNameWithoutExtension($v.Name); $res = $null
+  $near = @($subs[$v.DirectoryName]) + @(foreach ($k in 'Subs', 'Subtitles', 'Sub') { $subs[(Join-Path $v.DirectoryName $k)] }) | Where-Object { $_ }
+  $alone = @($vids | Where-Object { $_.DirectoryName -eq $v.DirectoryName }).Count -eq 1
+  foreach ($s in $near) { if (-not $alone -and -not $s.Name.StartsWith($stem, [StringComparison]::OrdinalIgnoreCase)) { continue }; $l = Sub-Lang $s; if (-not $l -or $keep -contains $l) { $res = 'Subtitle file beside it'; break } }
+  if (-not $res -and $ff) { try { $t = & $ff -v error -select_streams s -show_entries 'stream=codec_name:stream_tags=language,title' -of csv=p=0 -- $v.FullName 2>$null; if (@($t) -match "(?i)(^|,)($want)(,|$)|\b(english)\b") { $res = 'Built-in subtitle track' } } catch {} }
+  if ($res -like 'Built*') { $emb++ } elseif ($res) { $ext++ } else { $none++; $res = 'NO subtitles in ' + ($keep -join '/') }
+  $rows.Add((InfoRow @($res, $v.FullName, (FmtB $v.Length)) $v.FullName $v.Length $(if ($res -like 'NO*') { 'none' } else { 'ok' }) $(if ($res -like 'NO*') { 1 } else { 2 }))) }
+P ("DONE {0:N0} videos without subtitles" -f $none) -Now
+@{ title = 'Videos without subtitles'; columns = @(@('Subtitles', 250), @('Video', 760), @('Size', 90)); rows = @($rows | Sort-Object { $_.group }, { $_.cells[1] }); recycle = $false
+   summary = ("{0:N0} videos: {1:N0} have a subtitle file beside them, {2:N0} have a built-in track{3}, {4:N0} have none in {5}. To fetch the missing ones automatically, a subtitle manager such as Bazarr (with an OpenSubtitles account) can watch these folders." -f $vids.Count, $ext, $emb, $(if (-not $ff) { ' (ffprobe was not found, so built-in tracks were not checked: set "ffprobe" in settings.json)' } else { '' }), $none, ($keep -join '/')) }
+'@
+
+# ---- what Backblaze backs up: every top-level folder of every drive against its exclusion list ----
+$script:ToolScripts['bzcover'] = @'
+param($prog, $roots, $opt)
+$x = [xml][IO.File]::ReadAllText($opt.bzinfo); $ex = @($x.SelectNodes('//bzdirfilter') | Where-Object { $_.whichfiles -eq 'none' } | ForEach-Object { $_.dir.ToLower().TrimEnd('\') + '\' })
+$types = [string]$x.SelectSingleNode('//globalexcludes').excludefiletypes; $max = [double]$x.SelectSingleNode('//do_backup').max_filesize_mb
+$rows = New-Object Collections.Generic.List[object]; $inc = 0; $exc = 0
+$tips = @(@('(?i)\\filehistory', 'A backup of a backup: excluding it is right'), @('(?i)\\(steamlibrary|steamapps|gog games|epic games|origin games|xboxgames|program files|windowsapps)', 'Games and programs can be downloaded again: excluding saves upload time'),
+  @('(?i)\\_duplicates|\\_leftovers', 'Temporary holding folders: back them up until they are cleared'), @('(?i)\\(media|movies|tv|music|videos)$', 'Media: back it up if it would be hard to get again'), @('(?i)\\(photos|pictures|documents|desktop)$', 'Irreplaceable: should be backed up'),
+  @('(?i)\\downloads$', 'Usually re-downloadable'), @('(?i)\\appdata$', 'App caches: Backblaze skips most of it anyway'), @('(?i)\\(windows|\$recycle\.bin|system volume information|recovery|perflogs)$', 'System folder: never backed up'))
+foreach ($d in [IO.DriveInfo]::GetDrives()) { if (-not $d.IsReady -or $d.DriveType -ne 'Fixed') { continue }; P ("0/1 reading {0}" -f $d.Name)
+  $tops = @(try { [IO.Directory]::GetDirectories($d.Name) } catch { @() }); $u = Join-Path $d.Name 'Users'; if (Test-Path -LiteralPath $u) { foreach ($p in @(try { [IO.Directory]::GetDirectories($u) } catch { @() })) { if ($p -notmatch '(?i)\\(public|default|all users|default user)$') { $tops += @(try { [IO.Directory]::GetDirectories($p) } catch { @() }) } } }
+  foreach ($t in $tops) { $nm = [IO.Path]::GetFileName($t); if ($nm -match '^\.' -and $t -notmatch '(?i)\\users\\') { continue }; $k = $t.ToLower().TrimEnd('\') + '\'
+    $hit = @($ex | Where-Object { $k.StartsWith($_) }) | Select-Object -First 1; $part = @($ex | Where-Object { $_.StartsWith($k) -and $_ -ne $k }).Count
+    $state = if ($t -match '(?i)^[a-z]:\\(windows|\$recycle\.bin|system volume information|recovery|perflogs|programdata)$') { 'Not backed up (system)' } elseif ($hit) { 'EXCLUDED' } elseif ($part) { "Backed up ($part folder(s) inside excluded)" } else { 'Backed up' }
+    $tip = ''; foreach ($tp in $tips) { if ($t -match $tp[0]) { $tip = $tp[1]; break } }
+    if ($state -like 'Backed*') { $inc++ } else { $exc++ }
+    $rows.Add((InfoRow @($state, $t, $tip) $t 0 'bz' $(if ($state -eq 'EXCLUDED') { 1 } elseif ($state -like 'Not*') { 3 } else { 2 }))) } }
+P ("DONE {0:N0} folders" -f $rows.Count) -Now
+@{ title = 'Backblaze coverage'; columns = @(@('Backblaze', 260), @('Folder', 460), @('Note', 420)); rows = @($rows | Sort-Object { $_.group }, { $_.cells[1] }); recycle = $false
+   summary = ("Read from Backblaze's own settings ({0}). {1:N0} top-level folders are backed up, {2:N0} are not. Also never backed up: files of type {3}{4}. Change exclusions in Backblaze: Settings > Exclusions." -f $opt.bzinfo, $inc, $exc, $(if ($types.Length -gt 90) { $types.Substring(0, 90) + '...' } else { $types }), $(if ($max -gt 0 -and $max -lt 1000000) { "; files over $max MB" } else { '' })) }
+'@
+# ---------- workflows: File History setup and repair, media archive, holding folders, Recycle Bin, undo, Backblaze ----------
+# These grew out of real clean-ups: a File History that copied everything again every hour because no run ever finished,
+# a downloads folder sorted into a Plex-style media archive, and holding folders of duplicates cleared only after each
+# file was proven to have an identical copy elsewhere. Every change is listed first in a results window, nothing happens
+# until you press its button and confirm, files go to the Recycle Bin (except old backup copies, which you are warned
+# about), and each change is written to the operations log so it can be undone.
+$script:FhxReady = $false
+try { Add-Type -TypeDefinition @'
+using System; using System.Runtime.InteropServices; using System.Collections.Generic;
+namespace BPFHX {
+  [ComImport, Guid("43826d1e-e718-42ee-bc55-a1e261c37bfe"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  public interface IShellItem { void BindToHandler(IntPtr pbc, ref Guid bhid, ref Guid riid, out IntPtr ppv); void GetParent(out IShellItem ppsi);
+    void GetDisplayName(uint sigdnName, [MarshalAs(UnmanagedType.LPWStr)] out string ppszName); void GetAttributes(uint m, out uint a); void Compare(IShellItem psi, uint hint, out int o); }
+  [ComImport, Guid("b63ea76d-1f85-456f-a19c-48159efa858b"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  public interface IShellItemArray { void BindToHandler(IntPtr pbc, ref Guid bhid, ref Guid riid, out IntPtr ppv); void GetPropertyStore(int flags, ref Guid riid, out IntPtr ppv);
+    void GetPropertyDescriptionList(IntPtr keyType, ref Guid riid, out IntPtr ppv); void GetAttributes(int f, uint m, out uint a); void GetCount(out uint n); void GetItemAt(uint i, out IShellItem ppsi); }
+  [ComImport, Guid("11a66efa-382e-451a-9234-1e0e12ef3085"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  public interface IShellLibrary { void LoadLibraryFromItem(IShellItem psiLibrary, uint grfMode); void LoadLibraryFromKnownFolder(ref Guid kfidLibrary, uint grfMode);
+    void AddFolder(IShellItem psiLocation); void RemoveFolder(IShellItem psiLocation); void GetFolders(int lff, ref Guid riid, out IShellItemArray ppv);
+    void ResolveFolder(IShellItem psi, uint t, ref Guid riid, out IntPtr ppv); void GetDefaultSaveFolder(int d, ref Guid riid, out IntPtr ppv); void SetDefaultSaveFolder(int d, IShellItem psi);
+    void GetOptions(out int o); void SetOptions(int m, int o); void GetFolderType(out Guid g); void SetFolderType(ref Guid g); void GetIcon([MarshalAs(UnmanagedType.LPWStr)] out string s);
+    void SetIcon([MarshalAs(UnmanagedType.LPWStr)] string s); void Commit(); }
+  [ComImport, Guid("d9b3211d-e57f-4426-aaef-30a806add397")] public class ShellLibrary {}
+  [ComImport, Guid("6A5FEA5B-BF8F-4EE5-B8C3-44D8A0D7331C"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  public interface IFhConfigMgr {   // fhcfgmgr.h, in vtable order
+    [PreserveSig] int LoadConfiguration(); [PreserveSig] int CreateDefaultConfiguration(int overwrite); [PreserveSig] int SaveConfiguration();
+    [PreserveSig] int AddRemoveExcludeRule(int add, int category, [MarshalAs(UnmanagedType.BStr)] string item); [PreserveSig] int GetIncludeExcludeRules(int include, int category, out IntPtr it);
+    [PreserveSig] int GetLocalPolicy(int type, out ulong value); [PreserveSig] int SetLocalPolicy(int type, ulong value);
+    [PreserveSig] int GetBackupStatus(out int status); [PreserveSig] int SetBackupStatus(int status); [PreserveSig] int GetDefaultTarget(out IntPtr t);
+    [PreserveSig] int ValidateTarget([MarshalAs(UnmanagedType.BStr)] string url, out int result);
+    [PreserveSig] int ProvisionAndSetNewTarget([MarshalAs(UnmanagedType.BStr)] string url, [MarshalAs(UnmanagedType.BStr)] string name);
+    [PreserveSig] int ChangeDefaultTargetRecommendation(int r); [PreserveSig] int QueryProtectionStatus(out uint state, [MarshalAs(UnmanagedType.BStr)] out string until); }
+  [ComImport, Guid("ED43BB3C-09E9-498a-9DF6-2177244C6DB4")] public class FhConfigMgr {}
+  static class Native {
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode, PreserveSig = false)] public static extern void SHCreateItemFromParsingName(string path, IntPtr pbc, ref Guid riid, out IShellItem item);
+    [DllImport("fhsvcctl.dll", PreserveSig = false)] public static extern void FhServiceOpenPipe(int start, out IntPtr pipe);
+    [DllImport("fhsvcctl.dll", PreserveSig = false)] public static extern void FhServiceReloadConfiguration(IntPtr pipe);
+    [DllImport("fhsvcctl.dll", PreserveSig = false)] public static extern void FhServiceStartBackup(IntPtr pipe, int lowPriorityIo);
+    [DllImport("fhsvcctl.dll", PreserveSig = false)] public static extern void FhServiceClosePipe(IntPtr pipe); }
+  public static class Fh {
+    static readonly string[] Val = { "access denied", "this kind of drive cannot be used", "the drive is read-only", "it is already the backup drive", "it already holds File History backups", "it is part of a library File History protects", "it can be used" };
+    public static string ValName(int v) { return v >= 0 && v < Val.Length ? Val[v] : "unknown answer " + v; }
+    static void Ck(int hr, string what) { if (hr != 0) throw new Exception(what + " failed (0x" + hr.ToString("X8") + ")"); }
+    static IFhConfigMgr Open(bool create) { var m = (IFhConfigMgr)new FhConfigMgr(); int hr = m.LoadConfiguration();
+      if (hr != 0) { if (!create) return null; Ck(m.CreateDefaultConfiguration(0), "Creating the File History settings"); } return m; }
+    public static int Status() { var m = Open(false); if (m == null) return -1; int s; return m.GetBackupStatus(out s) == 0 ? s : -1; }   // 0 off, 1 off by policy, 2 on
+    public static long Policy(int type) { var m = Open(false); if (m == null) return -1; ulong v; return m.GetLocalPolicy(type, out v) == 0 ? (long)v : -1; }   // 0 how often (s), 1 keep type, 2 keep days
+    public static string Until() { var m = Open(false); if (m == null) return null; uint st; string u; return m.QueryProtectionStatus(out st, out u) == 0 ? u : null; }
+    public static int Validate(string url) { var m = Open(true); int r; Ck(m.ValidateTarget(url, out r), "Checking " + url); return r; }
+    // one save: exclusions, schedule, how long to keep versions, backup drive, on/off (enable: 1 on, 0 off, -1 leave)
+    public static string Apply(string target, string targetName, long every, long keepType, long keepDays, string[] addExcl, string[] removeExcl, int enable) {
+      var log = new System.Text.StringBuilder(); var m = Open(true);
+      foreach (var x in removeExcl) if (!string.IsNullOrEmpty(x)) { int hr = m.AddRemoveExcludeRule(0, 0, x); log.AppendLine((hr == 0 ? "No longer excluded: " : "Could not remove the exclusion of ") + x); }
+      foreach (var x in addExcl) if (!string.IsNullOrEmpty(x)) { int hr = m.AddRemoveExcludeRule(1, 0, x); log.AppendLine((hr == 0 ? "Excluded: " : "Could not exclude ") + x); }
+      if (every > 0) Ck(m.SetLocalPolicy(0, (ulong)every), "Setting how often to back up");
+      if (keepType >= 0) { Ck(m.SetLocalPolicy(1, (ulong)keepType), "Setting how long to keep versions"); if (keepType == 2) Ck(m.SetLocalPolicy(2, (ulong)keepDays), "Setting how many days to keep"); }
+      if (!string.IsNullOrEmpty(target)) { int v; Ck(m.ValidateTarget(target, out v), "Checking " + target);
+        if (v == 3) log.AppendLine("Backup drive unchanged: " + target);
+        else if (v == 6 || v == 4) { Ck(m.ProvisionAndSetNewTarget(target, targetName), "Setting the backup drive"); log.AppendLine("Backup drive: " + target + (v == 4 ? " (it already held File History backups; they are kept)" : "")); }
+        else throw new Exception("Windows will not back up to " + target + ": " + ValName(v) + "."); }
+      if (enable >= 0) Ck(m.SetBackupStatus(enable == 1 ? 2 : 0), enable == 1 ? "Turning File History on" : "Turning File History off");
+      Ck(m.SaveConfiguration(), "Saving the File History settings"); log.AppendLine("Settings saved."); Reload(); return log.ToString(); }
+    public static void Reload() { try { IntPtr p; Native.FhServiceOpenPipe(1, out p); try { Native.FhServiceReloadConfiguration(p); } finally { Native.FhServiceClosePipe(p); } } catch { } }
+    public static void BackupNow() { IntPtr p; Native.FhServiceOpenPipe(1, out p); try { Native.FhServiceReloadConfiguration(p); Native.FhServiceStartBackup(p, 0); } finally { Native.FhServiceClosePipe(p); } }
+    public static void SetOn(bool on) { var m = Open(false); if (m == null) throw new Exception("File History is not set up yet."); Ck(m.SetBackupStatus(on ? 2 : 0), on ? "Turning File History on" : "Turning File History off"); Ck(m.SaveConfiguration(), "Saving the File History settings"); Reload(); } }
+  public static class Lib {   // the Documents, Pictures, Music and Videos libraries: File History protects every folder in them
+    static Guid IItem = new Guid("43826d1e-e718-42ee-bc55-a1e261c37bfe"), IArr = new Guid("b63ea76d-1f85-456f-a19c-48159efa858b");
+    static IShellLibrary Load(string kf, uint mode) { var l = (IShellLibrary)new ShellLibrary(); Guid g = new Guid(kf); l.LoadLibraryFromKnownFolder(ref g, mode); return l; }
+    static IShellItem Item(string path) { IShellItem i; Native.SHCreateItemFromParsingName(path, IntPtr.Zero, ref IItem, out i); return i; }
+    public static string[] Folders(string kf) { var r = new List<string>(); try { var l = Load(kf, 0); IShellItemArray a; l.GetFolders(0, ref IArr, out a); uint n; a.GetCount(out n);
+        for (uint i = 0; i < n; i++) { IShellItem it; a.GetItemAt(i, out it); string s; it.GetDisplayName(0x80058000, out s); r.Add(s); } } catch { } return r.ToArray(); }
+    public static void Add(string kf, string path) { var l = Load(kf, 2); l.AddFolder(Item(path)); l.Commit(); }
+    public static void Remove(string kf, string path) { var l = Load(kf, 2); l.RemoveFolder(Item(path)); l.Commit(); } }
+}
+'@; $script:FhxReady = $true } catch {}
+$script:FhLibs = [ordered]@{ Documents = '7B0DB17D-9CD2-4A93-9733-46CC89022E7C'; Pictures = 'A990AE9F-A03B-4E80-94BC-9912D7504104'; Music = '2112AB0A-C86A-4FFE-A368-0DE96E47012E'; Videos = '491E922F-5643-4AF4-A7EB-4E7A138D8174' }
+$script:FhEvery = [ordered]@{ 'Every 10 minutes' = 600; 'Every 15 minutes' = 900; 'Every 20 minutes' = 1200; 'Every 30 minutes' = 1800; 'Every hour (default)' = 3600; 'Every 3 hours' = 10800; 'Every 6 hours' = 21600; 'Every 12 hours' = 43200; 'Daily' = 86400 }
+$script:FhKeep = [ordered]@{ 'Forever (default)' = @(0, 0); 'Until space is needed' = @(1, 0); '1 month' = @(2, 30); '3 months' = @(2, 90); '6 months' = @(2, 180); '9 months' = @(2, 270); '1 year' = @(2, 365); '2 years' = @(2, 730) }
+
+function New-DarkForm([string]$title, [int]$w, [int]$h) { $f = New-Object Windows.Forms.Form; $f.Text = "$title - $($script:AppName)"; $f.Size = New-Object Drawing.Size($w, $h); $f.StartPosition = 'CenterParent'
+  $f.BackColor = $bg; $f.ForeColor = $fg; $f.Font = $font; if ($form.Icon) { $f.Icon = $form.Icon }; $f }
+function New-DarkButton([string]$text) { $b = New-Object Windows.Forms.Button; $b.Text = $text; $b.AutoSize = $true; $b.FlatStyle = 'Flat'; $b.ForeColor = $fg; $b.BackColor = [Drawing.Color]::FromArgb(58, 61, 70)
+  $b.FlatAppearance.BorderColor = [Drawing.Color]::FromArgb(90, 95, 108); $b.Margin = '0,0,8,0'; $b }
+function New-DarkCombo([string[]]$items, [string]$sel) { $c = New-Object Windows.Forms.ComboBox; $c.DropDownStyle = 'DropDownList'; $c.Width = 330; $c.BackColor = [Drawing.Color]::FromArgb(30, 32, 38); $c.ForeColor = $fg; $c.FlatStyle = 'Flat'
+  foreach ($i in $items) { [void]$c.Items.Add($i) }; if ($sel -and $c.Items.Contains($sel)) { $c.SelectedItem = $sel } elseif ($c.Items.Count) { $c.SelectedIndex = 0 }; $c }
+function Ask-YesNo([string]$title, [string]$text, [string]$icon = 'Question') { [Windows.Forms.MessageBox]::Show($form, $text, $title, 'YesNo', $icon, 'Button2') -eq 'Yes' }
+
+function Get-FhState { $fh = Get-FhInfo; $st = if ($script:FhxReady) { try { [BPFHX.Fh]::Status() } catch { -1 } } else { -1 }
+  $txt = if (-not $fh.configured -or $st -lt 0) { 'File History is not set up on this PC yet. Choose a backup drive and press Save to turn it on.' }
+    else { '{0}. Backs up to {1}. Last backup activity {2}.{3}' -f $(if ($st -eq 2) { 'File History is ON' } else { 'File History is OFF' }), $(if ($fh.target) { $fh.target } else { '(no drive)' }), (Fmt-Ago $fh.lastActivity), $(if ($fh.target -and -not $fh.targetPresent) { ' The backup drive is not connected.' } else { '' }) }
+  @{ fh = $fh; status = $st; text = $txt } }
+
+# ---- File History setup: backup drive, schedule, how long to keep versions, folders (libraries) and exclusions ----
+function Show-FhSetup {
+  if (-not $script:FhxReady) { Show-Info 'File History setup' 'File History''s settings interface could not be loaded on this PC.'; return }
+  $s = Get-FhState; $fh = $s.fh
+  $f = New-DarkForm 'File History setup' 820 720
+  $t = New-Object Windows.Forms.TableLayoutPanel; $t.Dock = 'Fill'; $t.ColumnCount = 2; $t.Padding = '12,10,12,4'; $t.AutoScroll = $true
+  [void]$t.ColumnStyles.Add((New-Object Windows.Forms.ColumnStyle('AutoSize'))); [void]$t.ColumnStyles.Add((New-Object Windows.Forms.ColumnStyle('Percent', 100)))
+  $head = New-Label $s.text $hdrFont; $head.MaximumSize = New-Object Drawing.Size(770, 0); $head.Margin = '0,0,0,10'; $t.Controls.Add($head, 0, 0); $t.SetColumnSpan($head, 2)
+  # backup drive: every drive except the system drive, plus the current target even if it is a network folder
+  $sys = $env:SystemDrive.Substring(0, 1).ToUpper(); $driveItems = New-Object Collections.Generic.List[string]; $driveMap = @{}
+  foreach ($d in [IO.DriveInfo]::GetDrives()) { try { if (-not $d.IsReady -or $d.Name.Substring(0, 1).ToUpper() -eq $sys -or $d.DriveType -notin 'Fixed', 'Removable', 'Network') { continue }
+      $lbl = '{0}  {1}  ({2} free of {3})' -f $d.Name.TrimEnd('\'), $(if ($d.VolumeLabel) { $d.VolumeLabel } else { $d.DriveType }), (Fmt-Bytes $d.AvailableFreeSpace), (Fmt-Bytes $d.TotalSize); $driveItems.Add($lbl); $driveMap[$lbl] = @($d.Name, $(if ($d.VolumeLabel) { $d.VolumeLabel } else { $d.Name.TrimEnd('\') })) } catch {} }
+  $curDrive = @($driveItems | Where-Object { $fh.target -and $driveMap[$_][0].TrimEnd('\') -ieq $fh.target.TrimEnd('\') }) | Select-Object -First 1
+  if ($fh.target -and -not $curDrive) { $curDrive = "$($fh.target)  (current)"; $driveItems.Insert(0, $curDrive); $driveMap[$curDrive] = @($fh.target, [string]$fh.targetName) }
+  function Row2($label, $ctl) { $l = New-Label $label $null; $l.Margin = '0,6,12,6'; $t.Controls.Add($l); $ctl.Margin = '0,3,0,6'; $t.Controls.Add($ctl) }
+  $cbDrive = New-DarkCombo @($driveItems) $curDrive; Row2 'Back up to' $cbDrive
+  $every = if ($fh.configured) { [BPFHX.Fh]::Policy(0) } else { 3600 }; $everyName = @($script:FhEvery.Keys | Where-Object { $script:FhEvery[$_] -eq $every }) | Select-Object -First 1
+  $cbEvery = New-DarkCombo @($script:FhEvery.Keys) $(if ($everyName) { $everyName } else { 'Every hour (default)' }); Row2 'Save copies of files' $cbEvery
+  $kt = if ($fh.configured) { [BPFHX.Fh]::Policy(1) } else { 0 }; $kd = if ($fh.configured) { [BPFHX.Fh]::Policy(2) } else { 0 }
+  $keepName = @($script:FhKeep.Keys | Where-Object { $v = $script:FhKeep[$_]; $v[0] -eq $kt -and ($kt -ne 2 -or $v[1] -eq $kd) }) | Select-Object -First 1
+  $cbKeep = New-DarkCombo @($script:FhKeep.Keys) $(if ($keepName) { $keepName } else { 'Forever (default)' }); Row2 'Keep saved versions' $cbKeep
+  # folders: the libraries' folders (File History also protects Desktop, Contacts, Favorites and the user's OneDrive)
+  $lvF = New-Object Windows.Forms.ListView; $lvF.View = 'Details'; $lvF.FullRowSelect = $true; $lvF.Height = 170; $lvF.Dock = 'Fill'; $lvF.BackColor = [Drawing.Color]::FromArgb(30, 32, 38); $lvF.ForeColor = $fg; $lvF.BorderStyle = 'None'
+  [void]$lvF.Columns.Add('Library', 100); [void]$lvF.Columns.Add('Folder', 520)
+  $fillF = { $lvF.Items.Clear(); foreach ($k in $script:FhLibs.Keys) { foreach ($p in [BPFHX.Lib]::Folders($script:FhLibs[$k])) { $it = New-Object Windows.Forms.ListViewItem($k); [void]$it.SubItems.Add($p); $it.Tag = @($k, $p); [void]$lvF.Items.Add($it) } } }
+  & $fillF; Row2 'Folders backed up' $lvF
+  $fb = New-Object Windows.Forms.FlowLayoutPanel; $fb.AutoSize = $true; $fb.Dock = 'Fill'
+  $cbLib = New-DarkCombo @($script:FhLibs.Keys) 'Documents'; $cbLib.Width = 120
+  $bAddF = New-DarkButton 'Add a folder to this library...'; $bRemF = New-DarkButton 'Remove selected from its library'
+  $fb.Controls.AddRange(@($cbLib, $bAddF, $bRemF)); Row2 '' $fb
+  $note = New-Label 'File History also always backs up your Desktop, Contacts, Favorites and OneDrive folders. Adding a folder to a library also shows it in that library in Explorer.' $null; $note.ForeColor = $dim; $note.MaximumSize = New-Object Drawing.Size(640, 0); Row2 '' $note
+  # exclusions
+  $lbX = New-Object Windows.Forms.ListBox; $lbX.Height = 130; $lbX.Dock = 'Fill'; $lbX.BackColor = [Drawing.Color]::FromArgb(30, 32, 38); $lbX.ForeColor = $fg; $lbX.BorderStyle = 'None'
+  $origX = @($fh.excl | Where-Object { $_ }); foreach ($x in $origX) { [void]$lbX.Items.Add($x) }; Row2 'Excluded folders' $lbX
+  $xb = New-Object Windows.Forms.FlowLayoutPanel; $xb.AutoSize = $true; $xb.Dock = 'Fill'
+  $bAddX = New-DarkButton 'Exclude a folder...'; $bRemX = New-DarkButton 'Stop excluding selected'; $bSugX = New-DarkButton 'Suggest exclusions'
+  $xb.Controls.AddRange(@($bAddX, $bRemX, $bSugX)); Row2 '' $xb
+  # buttons
+  $bot = New-Object Windows.Forms.FlowLayoutPanel; $bot.Dock = 'Bottom'; $bot.Height = 46; $bot.Padding = '12,8,8,0'; $bot.BackColor = $panel
+  $bSave = New-DarkButton $(if ($s.status -lt 0) { 'Turn on with these settings' } else { 'Save changes' }); $bSave.BackColor = [Drawing.Color]::FromArgb(40, 90, 150)
+  $bOnOff = New-DarkButton $(if ($s.status -eq 2) { 'Turn off' } else { 'Turn on' }); $bOnOff.Enabled = ($s.status -ge 0)
+  $bNow = New-DarkButton 'Back up now'; $bNow.Enabled = ($s.status -eq 2)
+  $bOver = New-DarkButton 'Start over...'; $bOver.Enabled = [bool]$fh.configured; $bClose = New-DarkButton 'Close'
+  $bot.Controls.AddRange(@($bSave, $bOnOff, $bNow, $bOver, $bClose))
+  $refresh = { $s2 = Get-FhState; $head.Text = $s2.text; $bOnOff.Text = $(if ($s2.status -eq 2) { 'Turn off' } else { 'Turn on' }); $bOnOff.Enabled = ($s2.status -ge 0); $bNow.Enabled = ($s2.status -eq 2); $bOver.Enabled = [bool]$s2.fh.configured; Update-Backups }
+  $bAddF.Add_Click({ $p = Pick-Folder "Choose a folder to add to the $($cbLib.SelectedItem) library (File History will back it up)"; if (-not $p) { return }
+      try { [BPFHX.Lib]::Add($script:FhLibs[[string]$cbLib.SelectedItem], $p); Write-Op 'fh-add-folder' $p "$($cbLib.SelectedItem) library"; & $fillF; $status.Text = "Added $p to the $($cbLib.SelectedItem) library" } catch { $status.Text = "Could not add ${p}: $($_.Exception.Message)" } }.GetNewClosure())
+  $bRemF.Add_Click({ if (-not $lvF.SelectedItems.Count) { return }; $k = $lvF.SelectedItems[0].Tag
+      if (-not (Ask-YesNo 'Remove from library' "Remove $($k[1]) from the $($k[0]) library?`r`n`r`nFile History stops backing it up (copies already made are kept). The folder itself is not touched.")) { return }
+      try { [BPFHX.Lib]::Remove($script:FhLibs[$k[0]], $k[1]); Write-Op 'fh-remove-folder' $k[1] "$($k[0]) library"; & $fillF; $status.Text = "Removed $($k[1]) from the $($k[0]) library" } catch { $status.Text = "Could not remove $($k[1]): $($_.Exception.Message)" } }.GetNewClosure())
+  $bAddX.Add_Click({ $p = Pick-Folder 'Choose a folder File History should NOT back up'; if ($p -and -not $lbX.Items.Contains($p)) { [void]$lbX.Items.Add($p) } }.GetNewClosure())
+  $bRemX.Add_Click({ if ($lbX.SelectedItem) { $lbX.Items.Remove($lbX.SelectedItem) } }.GetNewClosure())
+  $bSugX.Add_Click({ # big folders that never need versions: caches, downloads, games, app data, tool chains
+      $u = $env:USERPROFILE; $add = @(foreach ($n in 'AppData', 'Downloads', 'Games', 'Saved Games', '.cache', '.cargo', '.rustup', '.android', '.gradle', '.nuget', '.vscode', 'node_modules', 'scoop') { $p = Join-Path $u $n; if ((Test-Path -LiteralPath $p) -and -not $lbX.Items.Contains($p)) { $p } })
+      foreach ($p in $add) { [void]$lbX.Items.Add($p) }; $status.Text = $(if ($add.Count) { "Added $($add.Count) suggested exclusions - press Save to keep them" } else { 'No more exclusions to suggest' }) }.GetNewClosure())
+  $bSave.Add_Click({ $cur = @($lbX.Items | ForEach-Object { [string]$_ }); $addX = @($cur | Where-Object { $origX -notcontains $_ }); $remX = @($origX | Where-Object { $cur -notcontains $_ })
+      $dv = $driveMap[[string]$cbDrive.SelectedItem]; $kp = $script:FhKeep[[string]$cbKeep.SelectedItem]; $tgt = if ($dv) { $dv[0] } else { '' }
+      if (-not $tgt) { Show-Info 'File History setup' 'Choose a backup drive first.'; return }
+      try { $log = [BPFHX.Fh]::Apply($tgt, $dv[1], [long]$script:FhEvery[[string]$cbEvery.SelectedItem], [long]$kp[0], [long]$kp[1], [string[]]$addX, [string[]]$remX, $(if ($bSave.Text -like 'Turn on*') { 1 } else { -1 }))
+        Write-Op 'fh-settings' 'File History' $tgt; $status.Text = 'File History settings saved'; Update-Backups; Show-Info 'File History setup' $log
+        $f.Tag = 'reopen'; $f.Close() } catch { $status.Text = "File History settings not saved: $($_.Exception.Message)"; Show-Info 'File History setup' $_.Exception.Message } }.GetNewClosure())
+  $bOnOff.Add_Click({ try { $on = ($bOnOff.Text -eq 'Turn on'); [BPFHX.Fh]::SetOn($on); Write-Op $(if ($on) { 'fh-on' } else { 'fh-off' }) 'File History' ''; $status.Text = "File History turned $(if ($on) { 'on' } else { 'off' })"; & $refresh } catch { $status.Text = "Could not change File History: $($_.Exception.Message)" } }.GetNewClosure())
+  $bNow.Add_Click({ try { [BPFHX.Fh]::BackupNow(); $status.Text = 'File History backup started'; Write-Op 'fh-backup-now' 'File History' '' } catch { $status.Text = "Could not start a backup: $($_.Exception.Message)" } }.GetNewClosure())
+  $bOver.Add_Click({ $f.Close(); Restart-FileHistory }.GetNewClosure())
+  $bClose.Add_Click({ $f.Close() }.GetNewClosure())
+  $f.Controls.Add($t); $f.Controls.Add($bot); [void]$f.ShowDialog($form); if ($f.Tag -eq 'reopen') { Show-FhSetup } }
+
+# ---- Start over: for a File History whose runs never finish (it then copies everything again every time) ----
+function Restart-FileHistory {
+  if (-not $script:FhxReady) { return }; $fh = Get-FhInfo
+  if (-not $fh.configured -or -not $fh.target) { Show-FhSetup; return }
+  if (-not $fh.targetPresent) { Show-Info 'Start File History over' "The backup drive ($($fh.target)) is not connected."; return }
+  $stamp = (Get-Date).ToString('yyyy-MM-dd'); $cfg = Join-Path $env:LOCALAPPDATA 'Microsoft\Windows\FileHistory\Configuration'; $old = Join-Path $fh.target 'FileHistory'
+  $msg = "Use this when File History never finishes a backup: each run then copies everything again and the backup drive fills up (Backup > Diagnose File History shows it).`r`n`r`nIt will:`r`n" +
+    "1. turn File History off,`r`n2. rename its settings folder to Configuration.old-$stamp,`r`n3. rename $old to FileHistory-old-$stamp (the copies already made stay there; open them like any folder, or delete them once the new backup is complete),`r`n" +
+    "4. set File History up again with the same drive, schedule, versions and exclusions, turn it on and start a fresh full backup.`r`n`r`nThe fresh backup needs about as much free space as the files it protects. Continue?"
+  if (-not (Ask-YesNo 'Start File History over' $msg 'Warning')) { return }
+  $every = [BPFHX.Fh]::Policy(0); $kt = [BPFHX.Fh]::Policy(1); $kd = [BPFHX.Fh]::Policy(2); $excl = @($fh.excl | Where-Object { $_ }); $tgt = $fh.target; $name = if ($fh.targetName) { $fh.targetName } else { $tgt }
+  try { [BPFHX.Fh]::SetOn($false); Add-Message 'Start over: File History turned off' } catch { Add-Message "Start over: could not turn File History off: $($_.Exception.Message)" 'error'; return }
+  for ($i = 0; $i -lt 60 -and (Get-Process fhmanagew -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 500; [Windows.Forms.Application]::DoEvents() }
+  if (Get-Process fhmanagew -ErrorAction SilentlyContinue) { Add-Message 'Start over stopped: File History is still copying. Try again in a few minutes (it is now off).' 'error'; return }
+  foreach ($pair in @(@($cfg, "$cfg.old-$stamp"), @($old, "$old-old-$stamp"))) { if (-not (Test-Path -LiteralPath $pair[0])) { continue }
+    $to = $pair[1]; $n = 2; while (Test-Path -LiteralPath $to) { $to = "$($pair[1])-$n"; $n++ }
+    try { [IO.Directory]::Move($pair[0], $to); Write-Op 'rename' $pair[0] $to; Add-Message "Start over: renamed $($pair[0]) to $to" } catch { Add-Message "Start over stopped: could not rename $($pair[0]): $($_.Exception.Message). File History is off; turn it back on in File History setup." 'error'; return } }
+  try { $log = [BPFHX.Fh]::Apply($tgt, $name, $(if ($every -gt 0) { $every } else { 3600 }), $(if ($kt -ge 0) { $kt } else { 0 }), [math]::Max(0, $kd), [string[]]$excl, [string[]]@(), 1); [BPFHX.Fh]::BackupNow()
+    Write-Op 'fh-start-over' 'File History' $tgt; Add-Message 'Start over: File History set up again and a fresh full backup started'; Update-Backups
+    Show-Info 'Start File History over' ($log + "`r`nA fresh full backup has started; the Backups widget follows it. When it has finished, Backup > Diagnose File History should show one complete set of copies, and later runs only small sets of changed files.") }
+  catch { Add-Message "Start over: setting File History up again failed: $($_.Exception.Message)" 'error'; Show-FhSetup } }
+
+function Start-FhDiag { $fh = Get-FhInfo; $data = if ($fh.targetRoot) { Join-Path $fh.targetRoot 'Data' }
+  if (-not $data -or -not (Test-Path -LiteralPath $data)) { $data = Pick-Folder 'Choose a File History "Data" folder to look at (on the backup drive: FileHistory\<user>\<PC>\Data)'; if (-not $data) { return } }
+  Start-Tool 'fhdiag' 'Diagnose File History' @($data) @{ running = [bool](Get-Process fhmanagew -ErrorAction SilentlyContinue); until = $(if ($script:FhxReady) { try { [BPFHX.Fh]::Until() } catch { $null } }) } }
+
+# ---- media archive: where movies and TV live (Plex / Jellyfin / Kodi naming) ----
+function Get-MediaArchive([switch]$Ask) { $a = [string]$script:Settings.mediaArchive
+  if ($a -and (Test-Path -LiteralPath $a)) { return $a }; if ($Ask) { Set-MediaArchive } else { $null } }
+function Set-MediaArchive { $d = New-Object Windows.Forms.FolderBrowserDialog; $d.Description = 'Choose the media archive folder: Movies and TV folders go inside it (for example F:\Media)'; $d.ShowNewFolderButton = $true
+  if ($script:Settings.mediaArchive) { $d.SelectedPath = [string]$script:Settings.mediaArchive }
+  if ($d.ShowDialog($form) -ne 'OK') { return $null }; $a = $d.SelectedPath
+  foreach ($sub in 'Movies', 'TV') { $p = Join-Path $a $sub; if (-not (Test-Path -LiteralPath $p)) { try { [void][IO.Directory]::CreateDirectory($p); Write-Op 'mkdir' $p '' } catch {} } }
+  $script:Settings.mediaArchive = $a; Save-Settings; $status.Text = "Media archive: $a (Movies and TV inside it)"; $a }
+function Archive-Sub([string]$sub) { $a = Get-MediaArchive -Ask; if ($a) { Join-Path $a $sub } }
+function Find-FfProbe { foreach ($p in @([string]$script:Settings.ffprobe, (Get-Command ffprobe.exe -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source), 'C:\Tools\ffmpeg\ffprobe.exe', "$env:ProgramFiles\ffmpeg\bin\ffprobe.exe", 'C:\ffmpeg\bin\ffprobe.exe', 'C:\Bazarr\bin\Windows\i386\ffmpeg\ffprobe.exe')) { if ($p -and (Test-Path -LiteralPath $p)) { return $p } }; $null }
+
+# ---- what a workflow button in a results window does ----
+function Invoke-ResultAction($a, $lv, $f, $info, $res) {
+  if ($a.id -eq 'checkkind') { $n = 0; foreach ($it in $lv.Items) { if ($it.Tag.kind -eq $a.kind -and $it.Tag.canCheck) { $it.Checked = $true; $n++ } }; $info.Text = "Checked $n rows"; return }
+  $items = @($lv.CheckedItems | Where-Object { $_.Tag.canCheck -and ($_.Tag.op -or $_.Tag.paths) }); if (-not $items.Count) { $info.Text = 'Nothing checked'; return }
+  if ($script:ToolRun) { Show-Info 'A tool is running' "$($script:ToolRun.label) is still running. Wait for it to finish first."; return }
+  $sz = 0.0; foreach ($it in $items) { $sz += $it.Tag.size }
+  if ($a.id -eq 'deleteperm') { $files = 0; foreach ($it in $items) { $files += @($it.Tag.paths).Count }
+    if ([Windows.Forms.MessageBox]::Show($f, ("PERMANENTLY delete {0:N0} backup copies ({1}) in {2:N0} set(s)?`r`n`r`nThey do not go to the Recycle Bin (it could not hold them) and cannot be restored. Your own files are not touched: these are File History's copies of them." -f $files, (Fmt-Bytes $sz), $items.Count), 'Delete backup copies permanently', 'YesNo', 'Warning', 'Button2') -ne 'Yes') { return }
+    $ops = @($items | ForEach-Object { @{ op = 'delete'; paths = $_.Tag.paths; from = $_.Tag.cells[0]; to = '' } }) }
+  else { $ops = @($items | ForEach-Object { $_.Tag.op }); $kinds = @($ops | Group-Object { $_.op } | ForEach-Object { '{0} {1}' -f $_.Count, $(switch ($_.Name) { 'move' { 'move(s)' } 'rename' { 'rename(s)' } 'recycle' { 'item(s) to the Recycle Bin' } 'restore' { 'restore(s)' } default { $_ } }) }) -join ', '
+    if ([Windows.Forms.MessageBox]::Show($f, ("{0}: {1}?`r`n`r`nEach change is written to the operations log (Backup > Undo moves can put moved files back; Backup > Restore from Recycle Bin brings back recycled ones)." -f $a.label, $kinds), $a.label, 'OKCancel', 'Question') -ne 'OK') { return } }
+  Start-Tool 'apply' $a.label @() @{ ops = $ops; title = $res.title; log = $script:OpsLog; cleanup = @($res.cleanup) }
+  if ($script:ToolRun) { $f.Close() } }
 # ---------- space map: a folder's contents as boxes sized by space used; click to zoom in, Backspace or Up to go back ----------
 $script:MapWin = $null
 $script:MapPalette = @(@(70, 130, 200), @(60, 170, 150), @(200, 140, 60), @(150, 100, 190), @(200, 90, 100), @(110, 160, 70), @(70, 160, 190), @(190, 120, 160), @(160, 150, 90), @(100, 110, 180))
@@ -1368,7 +1945,7 @@ $script:Tray = New-Object Windows.Forms.NotifyIcon; $script:Tray.Icon = $(if ($f
 $script:Tray.Add_DoubleClick({ $form.WindowState = 'Normal'; $form.Activate() }); $form.Add_FormClosed({ $script:Tray.Visible = $false; $script:Tray.Dispose() })
 $script:AlertSeen = @{}
 function Check-Alerts { foreach ($l in $script:Letters) { $fr = $script:DFree[$l]; if ($fr -and $fr.size -gt 0 -and $fr.free / $fr.size -lt 0.05) { $script:Alerts["full$l"] = '{0}: is nearly full - {1} free' -f $l, (Fmt-Bytes $fr.free) } else { $script:Alerts.Remove("full$l") } }
-  foreach ($k in @($script:Alerts.Keys)) { if (-not $script:AlertSeen[$k]) { $script:AlertSeen[$k] = $true; $script:Tray.ShowBalloonTip(8000, "$($script:AppName): backup alert", $script:Alerts[$k], 'Warning') } }
+  foreach ($k in @($script:Alerts.Keys)) { if (-not $script:AlertSeen[$k]) { $script:AlertSeen[$k] = $true; Add-Message $script:Alerts[$k] 'alert'; $script:Tray.ShowBalloonTip(8000, "$($script:AppName): backup alert", $script:Alerts[$k], 'Warning') } }
   foreach ($k in @($script:AlertSeen.Keys)) { if (-not $script:Alerts.ContainsKey($k)) { $script:AlertSeen.Remove($k) } } }
 
 # ---------- menu bar: File, View, Widgets, Tools, Help ----------
@@ -1437,13 +2014,12 @@ $vProsp = New-Item2 $mView 'Flow map &prospector' { $script:ShowProspector = -no
 $vArr = New-Item2 $mView 'Flow map a&rrangement' $null
 foreach ($pn in $script:Presets.Keys) { $ai = New-Item2 $vArr $pn $null; $ai.Tag = $pn; $ai.Add_Click({ param($s) Set-Preset $s.Tag }) }
 $vArr.Add_DropDownOpening({ foreach ($x in $vArr.DropDownItems) { $x.Checked = ($x.Tag -eq $script:Preset) } })
-$vTool = New-Item2 $mView 'T&oolbar' { $bar0.Visible = -not $bar0.Visible };
 $vTop = New-Item2 $mView 'Always on to&p' { $form.TopMost = -not $form.TopMost } 'Control, T'
 $vFull = New-Item2 $mView '&Full screen' {
     if ($form.FormBorderStyle -ne 'None') { $script:PrevBounds = $form.Bounds; $script:PrevState = $form.WindowState; $form.WindowState = 'Normal'; $form.FormBorderStyle = 'None'; $form.Bounds = [Windows.Forms.Screen]::FromControl($form).Bounds }
     else { $form.FormBorderStyle = 'Sizable'; $form.Bounds = $script:PrevBounds; $form.WindowState = $script:PrevState } } 'F11'
 $mView.Add_DropDownOpening({
-  $vGrid.Checked = $showGrid.Checked; $vLock.Checked = $lock.Checked; $vTool.Checked = $bar0.Visible; $vTop.Checked = $form.TopMost; $vFull.Checked = ($form.FormBorderStyle -eq 'None')
+  $vGrid.Checked = $showGrid.Checked; $vLock.Checked = $lock.Checked; $vTop.Checked = $form.TopMost; $vFull.Checked = ($form.FormBorderStyle -eq 'None')
   foreach ($x in $vSize.DropDownItems) { $x.Checked = ($x.Tag -eq [string]$gridBox.SelectedItem) } })
 
 # --- Widgets: one switch per widget ---
@@ -1475,6 +2051,44 @@ function Check-BackupsNow { Update-Backups; Update-Drives; Check-Alerts
 Add-Sep $mTools
 $tCancel = New-Item2 $mTools 'Ca&ncel the running tool' { if ($script:ToolRun) { $script:ToolRun.ps.Stop(); $status.Text = "Cancelling $($script:ToolRun.label)..." } }
 $mTools.Add_DropDownOpening({ $tCancel.Enabled = [bool]$script:ToolRun; $tCancel.Text = $(if ($script:ToolRun) { "Ca&ncel $($script:ToolRun.label)" } else { 'Ca&ncel the running tool' }) })
+
+# --- Backup: File History setup and repair, Backblaze coverage, holding folders, Recycle Bin, undo ---
+$mBack = New-Top '&Backup'
+[void](New-Item2 $mBack 'File History &setup...' { Show-FhSetup } 'Control, Shift, F')
+[void](New-Item2 $mBack 'File History: back up &now' { try { [BPFHX.Fh]::BackupNow(); $status.Text = 'File History backup started'; Write-Op 'fh-backup-now' 'File History' '' } catch { $status.Text = "Could not start a File History backup: $($_.Exception.Message)" } })
+[void](New-Item2 $mBack '&Diagnose File History (sets of copies)...' { Start-FhDiag })
+[void](New-Item2 $mBack 'Check File History backup (sample &files)...' { Start-FhCheck })
+[void](New-Item2 $mBack 'Start File History &over...' { Restart-FileHistory })
+Add-Sep $mBack
+[void](New-Item2 $mBack 'Backblaze &coverage' { $bz = 'C:\ProgramData\Backblaze\bzdata\bzinfo.xml'; if (-not (Test-Path $bz)) { Show-Info 'Backblaze coverage' 'Backblaze is not installed on this PC.'; return }; Start-Tool 'bzcover' 'Backblaze coverage' @() @{ bzinfo = $bz } })
+Add-Sep $mBack
+[void](New-Item2 $mBack '&Verify and clear a holding folder...' {
+    $h = Pick-Folder 'Step 1: choose the HOLDING folder (for example _Duplicates): each file in it is checked for an identical copy elsewhere'; if (-not $h) { return }
+    $libs = New-Object Collections.Generic.List[string]; $l = Pick-Folder 'Step 2: choose where the kept copies should be (a library folder or a whole drive)'; if (-not $l) { return }; $libs.Add($l)
+    while ($libs.Count -lt 6 -and (Ask-YesNo 'Verify holding folder' "Compare against another folder or drive too?`r`n`r`nSo far: $($libs -join '; ')")) { $l = Pick-Folder 'Also compare against this folder or drive'; if ($l) { $libs.Add($l) } }
+    Start-Tool 'held' 'Verify holding folder' (@($h) + @($libs)) $null })
+[void](New-Item2 $mBack '&Restore from Recycle Bin...' { Start-Tool 'rbin' 'Restore from Recycle Bin' @() $null })
+[void](New-Item2 $mBack '&Undo moves from a log...' { $d = New-Object Windows.Forms.OpenFileDialog; $d.Filter = 'Logs (*.tsv;*.txt;*.log)|*.tsv;*.txt;*.log|All files|*.*'; $d.InitialDirectory = $script:AppHome; $d.FileName = 'operations.tsv'
+    if ($d.ShowDialog($form) -eq 'OK') { Start-Tool 'undo' 'Undo moves' @($d.FileName) $null } })
+
+# --- Media: the media archive (Movies and TV, Plex-style names) and subtitles ---
+$mMedia = New-Top '&Media'
+$miArch = New-Item2 $mMedia 'Set media &archive location...' { [void](Set-MediaArchive) }
+[void](New-Item2 $mMedia '&Open media archive' { $a = Get-MediaArchive -Ask; if ($a) { Start-Process explorer.exe "`"$a`"" } })
+Add-Sep $mMedia
+[void](New-Item2 $mMedia '&Sort a downloads folder into the archive...' { $a = Get-MediaArchive -Ask; if (-not $a) { return }
+    $s = Pick-Folder "Choose the folder of new downloads to sort into $a (Movies\Title (Year)\ and TV\Show\Season NN\)"; if ($s) { Start-Tool 'mediasort' 'Sort into media archive' @($s) @{ archive = $a; keep = @(Get-SubLangs) } } })
+[void](New-Item2 $mMedia '&Tidy the movie library...' { $m = Archive-Sub 'Movies'; if (-not $m) { return }; if (-not (Test-Path -LiteralPath $m)) { $m = Pick-Folder 'Choose the Movies folder to tidy'; if (-not $m) { return } }
+    Start-Tool 'movietidy' 'Tidy movie library' @($m) @{ tv = (Archive-Sub 'TV') } })
+Add-Sep $mMedia
+[void](New-Item2 $mMedia 'Remove subtitles in other &languages...' { $a = Get-MediaArchive; $r = if ($a -and (Ask-YesNo 'Subtitles in other languages' "Look through the whole media archive ($a)?`r`n`r`nNo = choose a folder.")) { $a } else { Pick-Folder 'Find subtitles in other languages in this folder' }
+    if ($r) { Start-Tool 'subs' 'Subtitles in other languages' @($r) @{ keep = @(Get-SubLangs) } } })
+[void](New-Item2 $mMedia 'Find videos &without subtitles...' { $a = Get-MediaArchive; $r = if ($a -and (Ask-YesNo 'Videos without subtitles' "Look through the whole media archive ($a)?`r`n`r`nNo = choose a folder.")) { $a } else { Pick-Folder 'Find videos without subtitles in this folder' }
+    if ($r) { Start-Tool 'nosubs' 'Videos without subtitles' @($r) @{ keep = @(Get-SubLangs); ffprobe = (Find-FfProbe) } } })
+[void](New-Item2 $mMedia 'Subtitle languages to &keep...' { $v = [Microsoft.VisualBasic.Interaction]::InputBox("Two-letter codes of the subtitle languages to keep, separated by commas (en = English, sv = Swedish, es = Spanish, fr = French, de = German ...).", 'Subtitle languages', ((Get-SubLangs) -join ', '))
+    if ($v.Trim()) { $script:Settings.subtitleLanguages = @($v.ToLower() -split '[,; ]+' | Where-Object { $_ -match '^[a-z]{2}$' }); Save-Settings; $status.Text = "Subtitle languages kept: $((Get-SubLangs) -join ', ')" } })
+function Get-SubLangs { $l = @($script:Settings.subtitleLanguages | Where-Object { $_ }); if ($l.Count) { $l } else { @('en') } }
+$mMedia.Add_DropDownOpening({ $a = Get-MediaArchive; $miArch.Text = $(if ($a) { "Media &archive: $a ..." } else { 'Set media &archive location...' }) })
 
 # --- Help ---
 $mHelp = New-Top '&Help'
@@ -1700,7 +2314,7 @@ public class OmScrollBar : Control {
 }
 "@
 function Wc($k) { $c = $script:WidgetColor[$k]; [Drawing.Color]::FromArgb($c[0], $c[1], $c[2]) }
-[OmList]::Style($files, (Wc 'files'), $hdrFont); [OmList]::Style($log, (Wc 'log'), $hdrFont); [OmList]::Style($jobs, (Wc 'jobs'), $hdrFont)
+[OmList]::Style($files, (Wc 'files'), $hdrFont); [OmList]::Style($log, (Wc 'log'), $hdrFont); [OmList]::Style($jobs, (Wc 'jobs'), $hdrFont); [OmList]::Style($msgs, (Wc 'messages'), $hdrFont)
 $script:Bars = @()
 foreach ($t in @(@($files, 'files'), @($tree, 'files'), @($log, 'log'), @($jobs, 'jobs'), @($bk, 'backups'), @($canvas, 'job'))) {
   foreach ($v in $true, $false) { $script:Bars += New-Object OmScrollBar($t[0], $v, (Wc $t[1])) } }
@@ -1708,7 +2322,7 @@ $form.MainMenuStrip = $menu; $form.Controls.Add($menu)
 
 $timer = New-Object Windows.Forms.Timer; $timer.Interval = 1000; $script:Tick = 0
 $timer.Add_Tick({ $script:Tick++
-  try { Check-Tool; if ($script:Tick % 15 -eq 2) { Check-Alerts }; Update-CloudStats; if ($script:Tick % 5 -eq 0) { $cloudBtn.Invalidate() }; Update-Log; Update-Jobs; if ($script:Tick % 5 -eq 1) { Update-Clock }; Update-Activity; if ($script:Tick % 10 -eq 1) { Update-Drives }; if ($script:Tick % 15 -eq 1) { Update-Backups } } catch { $status.Text = "Update error: $($_.Exception.Message)" } })
+  try { Check-Tool; if ($script:Tick % 15 -eq 2) { Check-Alerts }; Update-CloudStats; if ($script:Tick % 5 -eq 0) { $cloudBtn.Invalidate() }; Update-Log; Update-Jobs; if ($script:Tick % 5 -eq 1) { Update-Clock }; Update-Activity; if ($script:Tick % 10 -eq 1) { Update-Drives }; if ($script:Tick % 15 -eq 1) { Update-Backups } } catch { $status.Text = "Update error: $($_.Exception.Message) (line $($_.InvocationInfo.ScriptLineNumber))" } })
 $form.Add_Shown({ Start-CloudWatchers; if ($env:BP_PIN) { $script:PinNode = $env:BP_PIN }; Load-Layout; Update-Drives; Update-Jobs; Update-Log; Update-Activity; Update-Backups; $timer.Start(); $anim.Start() })
 $form.Add_FormClosing({ if (-not $env:BP_SNAPSHOT -and -not $env:BP_SNAPPRESETS) { Save-Layout } })
 if ($env:BP_SNAPPRESETS) {   # test mode: capture the flow map once per preset, then close
@@ -1729,7 +2343,16 @@ if ($env:BP_SNAPSHOT) {   # test mode: default layout, save a picture of the win
 if ($env:BP_TOOLTEST) {   # test mode: BP_TOOLTEST=<output prefix>, BP_TOOLARGS="tool|folder[|folder2]" ; ... runs each tool in turn
   $script:ToolQueue = [Collections.Queue]::new(@($env:BP_TOOLARGS.Split(';'))); $script:ToolTestLeft = $script:ToolQueue.Count
   $tt = New-Object Windows.Forms.Timer; $tt.Interval = 500; $tt.Add_Tick({ if (-not $script:ToolRun -and $script:ToolQueue.Count) { $p = $script:ToolQueue.Dequeue().Split('|')
-      if ($p[0] -eq 'health') { Get-DriveHealth } elseif ($p[0] -eq 'fhcheck') { Start-FhCheck ([int]$p[1]) } else { Start-Tool $p[0] $p[0] @($p[1..($p.Count - 1)]) $(switch ($p[0]) { 'dupes' { [long]0 } 'similar' { 8 } default { $null } }) } } }); $form.Add_Shown({ $tt.Start() })
+      $rest = @(if ($p.Count -gt 1) { $p[1..($p.Count - 1)] })
+      switch ($p[0]) { 'health' { Get-DriveHealth } 'fhcheck' { Start-FhCheck ([int]$p[1]) }
+        'mediasort' { Start-Tool 'mediasort' 'Sort into media archive' @($p[1]) @{ archive = $p[2]; keep = @('en') } }   # mediasort|<downloads>|<archive>
+        'movietidy' { Start-Tool 'movietidy' 'Tidy movie library' @($p[1]) @{ tv = $p[2] } }                    # movietidy|<Movies>|<TV>
+        'subs' { Start-Tool 'subs' 'Subtitles in other languages' $rest @{ keep = @('en') } }
+        'nosubs' { Start-Tool 'nosubs' 'Videos without subtitles' $rest @{ keep = @('en'); ffprobe = (Find-FfProbe) } }
+        'fhdiag' { Start-Tool 'fhdiag' 'Diagnose File History' $rest @{ running = $false; until = $null } }
+        'bzcover' { Start-Tool 'bzcover' 'Backblaze coverage' @() @{ bzinfo = $p[1] } }
+        'rbin' { Start-Tool 'rbin' 'Restore from Recycle Bin' @() $null }
+        default { Start-Tool $p[0] $p[0] $rest $(switch ($p[0]) { 'dupes' { [long]0 } 'similar' { 8 } default { $null } }) } } } }); $form.Add_Shown({ $tt.Start() })
 }
 if ($env:BP_DRAWTEST) {   # test mode: draw the prospector large at four points of a hop, then exit
   $bmp = New-Object Drawing.Bitmap(800, 260); $g = [Drawing.Graphics]::FromImage($bmp); $g.SmoothingMode = 'AntiAlias'; $g.Clear([Drawing.Color]::FromArgb(30, 32, 38))
